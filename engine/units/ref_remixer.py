@@ -5,7 +5,7 @@ ref_remixer.py — ремиксер кадров, отклонённых мод�
   - cinai — CinAI, бесплатная (безлимитная на тарифе) модель из CINAI_REMIX_MODEL;
   - off — ремикс выключен.
 
-Публичный API: remix_ref() — ремикс референса, remix_i2v() — ремикс кадра для i2v.
+Публичный API: remix_i2v() — ремикс кадра для i2v.
 """
 
 import logging
@@ -16,11 +16,6 @@ import params as config
 # ──────────────────────────────────────────────────────────────────────────────
 # Дефолтные промпты (если файл не найден)
 # ──────────────────────────────────────────────────────────────────────────────
-_DEFAULT_REF_REMIX = (
-    "Remake this photo in graphic novel / comic book art style. "
-    "Preserve the exact facial features, face structure and likeness precisely. "
-    "Change only the art rendering style, not the face or identity."
-)
 _DEFAULT_I2V_REMIX = (
     "Same scene from a different camera angle. "
     "Use medium shot or wide shot. Avoid direct face close-up. "
@@ -93,14 +88,6 @@ def _cinai_remix(image_path: str, output_path: str, prompt: str, model: str) -> 
         aspect_ratio=getattr(config, 'CINAI_REMIX_ASPECT_RATIO', None),
         quality=getattr(config, 'CINAI_REMIX_QUALITY', None),
     )
-
-
-def remix_ref(image_path: str, output_path: str) -> str:
-    """Ремикс референса через CinAI (REMIX_ENGINE=cinai)."""
-    if not remix_enabled():
-        raise RuntimeError("Image remix disabled by REMIX_ENGINE=off")
-    prompt = _load_prompt('ref_remix_prompt.txt', _DEFAULT_REF_REMIX)
-    return _cinai_remix(image_path, output_path, prompt, config.CINAI_REMIX_MODEL)
 
 
 def remix_i2v(image_path: str, output_path: str, log_path: str = None, hint: str = None) -> str:

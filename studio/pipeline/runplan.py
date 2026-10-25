@@ -119,9 +119,6 @@ def stage_env(v: dict) -> dict:
     m["MOTION_GRAPHICS_START_SEC"] = str(max(0, int(v.get("motion_gate_sec", 0))))
     m["MOTION_GRAPHICS_MODEL"] = str(v.get("motion_model") or "")
     m["MOTION_GRAPHICS_PARALLEL"] = str(_clamp(v.get("motion_parallel", 2), 1, 8))
-    # функции, которых нет в BegoFrame, явно выключены
-    # Референсов нет: движок не копирует их в проект (даже из inbox/ref/) и не берёт из ref/ проекта
-    m["BEGO_REFS_DISABLED"] = "1"
     m.update(cinai_video_env(v))
     return m
 
@@ -158,7 +155,7 @@ def own_video_provider(v: dict) -> str:
 
 
 def cheapvibe_env(v: dict) -> dict:
-    """Настройки картинок CheapVibeCode (GPT Image 2 / Grok Imagine / Banana 2) -> env."""
+    """Настройки картинок CheapVibeCode (GPT Image 2) -> env."""
     return {
         "CHEAPVIBE_IMAGE_MODEL": v["cheapvibe_model"],
         "CHEAPVIBE_IMAGE_SIZE": catalog.cheapvibe_size(v["veo_ratio"], v["cheapvibe_size"]),
@@ -202,12 +199,6 @@ def defaults_env(v: dict) -> dict:
         "VERTEX_VIDEO_RESOLUTION": v["vertex_video_resolution"],
         "VERTEX_VIDEO_PARALLEL": str(v["vertex_video_parallel"]),
         "VEONONSTOP_QUOTA_FALLBACK_T2V": _on(v["veo_quota_t2v_fallback"]),
-        "VEONONSTOP_I2V_PARALLAX": _on(v["i2v_parallax"]),
-        "VEONONSTOP_I2V_PARALLAX_METHOD": str(v["i2v_parallax_method"])[:1],
-        "VEONONSTOP_I2V_PARALLAX_MIX_PERCLIP": _on(v["i2v_parallax_mix_perclip"]),
-        "VEONONSTOP_I2V_PARALLAX_EVERY_N": str(max(1, int(v["i2v_parallax_every_n"]))),
-        "VEONONSTOP_I2V_PARALLAX_AI": _on(v["i2v_parallax_ai"]),
-        "VEONONSTOP_I2V_PARALLAX_STOCK": _on(v["i2v_parallax_stock"]),
         "CINAI_MODEL": v["cinai_model"],
         "CINAI_ASPECT_RATIO": v["veo_ratio"],
         "CINAI_QUALITY": v["cinai_quality"],
@@ -236,7 +227,6 @@ def defaults_env(v: dict) -> dict:
         "PIPELINE_INFLIGHT_MODE": _b(v["inflight_mode"]),
         "PIPELINE_PROMPT_MODE": v["prompt_mode"],
         "PIPELINE_RENDER_MODE": v["render_mode"],
-        "PIPELINE_WATERMARK": v["watermark"],
         "PIPELINE_KEEP_FILES": _b(v["keep_files"]),
         "PIPELINE_KEEP_VEO_SOUND": _b(v["keep_veo_sound"]),
         "REMIX_ENGINE": v["remix_engine"],
@@ -268,11 +258,9 @@ def defaults_env(v: dict) -> dict:
         "BEGO_SUBTITLES_PRESET": v["subtitles_preset"],
         "BEGO_SUBTITLES_CUSTOM": "1" if v["subtitles_custom"] else "0",
         "BEGO_SUBTITLES_PATH": str(v.get("subtitles_path") or ""),
-        "BEGO_SKIP_PREFLIGHT": "1" if v["skip_preflight"] else "0",
         "BEGO_CODEX_ADAPT": "1" if v["codex_adapt_var"] else "0",
-        "BEGO_SG_MODE": v["sg_mode"],
+        "BEGO_MOTION_SG_PATH": str(v.get("motion_sg_path") or ""),
         "BEGO_SG_ADAPT": "1" if v["sg_adapt"] else "0",
-        "BEGO_LOGO_MODE": v["logo_mode"],
         "BEGO_VEO_ADV_VISIBLE": "1" if v["veo_advanced_visible"] else "0",
     }
     u.update(stage_env(v))
@@ -295,11 +283,8 @@ def post_action_for(v: dict) -> str:
     return action
 
 
-def concat_section(v: dict, logo_path: str = "") -> dict:
+def concat_section(v: dict) -> dict:
     """Слепок настроек склейки — читается очередью склейки с диска."""
-    logo = ""
-    if v.get("logo_mode") == "one_for_all" and v.get("watermark") == "logo" and logo_path and Path(logo_path).exists():
-        logo = logo_path
     return {
         "render_mode": v["render_mode"],
         "bitrate": v["concat_bitrate"],
@@ -309,8 +294,6 @@ def concat_section(v: dict, logo_path: str = "") -> dict:
         "keep_files": bool(v["keep_files"]),
         "infographic_static": bool(v["infographic_static_concat"]),
         "veo_audio_inline": False,
-        "watermark": v["watermark"],
-        "logo_path": logo,
         "subtitles_template": subtitles_template(v),
         "transitions": {
             "enabled": bool(v["transitions_enabled"]),
@@ -340,11 +323,6 @@ def concat_command(project: Path, section: dict, python: str) -> list[str]:
     if zs and zs != "in-center":
         cmd += ["--zoom-styles", zs]
     cmd.append("--static-infographics" if section.get("infographic_static", True) else "--animate-infographics")
-    logo = section.get("logo_path") or ""
-    if logo and Path(logo).exists():
-        cmd += ["--logo", logo]
-    elif section.get("watermark", "logo") != "logo":
-        cmd.append("--no-logo")          # «без лого»: logo.png прошлого прогона в проекте не накладывать
     if section.get("keep_veo_sound"):
         cmd.append("--keep-veo-sound")
     if section.get("veo_audio_inline"):
@@ -359,9 +337,7 @@ def concat_command(project: Path, section: dict, python: str) -> list[str]:
 
 @dataclass
 class FileBinding:
-    """Привязки одного файла очереди (стайлгайд, логотип, обложка, пресет)."""
-    style: str = ""
-    logo: str = ""
+    """Привязки одного файла очереди (обложка, пресет, адаптация стайлгайда)."""
     cover: str = ""
     preset: str = ""
     adapt: bool | None = None
@@ -425,19 +401,12 @@ def common_env(v: dict, post_action: str, settings_source: str = "pipeline") -> 
         **cheapvibe_env(v),
         **varag_env(v),
         "BEGO_INFLIGHT_MODE": "1" if v["inflight_mode"] else "0",
-        "BEGO_SKIP_PREFLIGHT": "1" if v["skip_preflight"] else "0",
         "PIPELINE_IMG_GEN": ig,
         # режим видео — из формы, а не из engine/.env: по нему движок решает, разрешена ли
         # нейрогенерация и нужна ли очередь видео (см. units/source_quota.py)
         "PIPELINE_VIDEO_MODE": v["video_mode"],
         "BEGO_PROMPT_TARGET": "t2v" if post_action == "t2v" else "image",
         "VEONONSTOP_QUOTA_FALLBACK_T2V": _on(v["veo_quota_t2v_fallback"]),
-        "VEONONSTOP_I2V_PARALLAX": _on(v["i2v_parallax"]),
-        "VEONONSTOP_I2V_PARALLAX_METHOD": str(v["i2v_parallax_method"])[:1],
-        "VEONONSTOP_I2V_PARALLAX_MIX_PERCLIP": _on(v["i2v_parallax_mix_perclip"]),
-        "VEONONSTOP_I2V_PARALLAX_EVERY_N": str(max(1, int(v["i2v_parallax_every_n"]))),
-        "VEONONSTOP_I2V_PARALLAX_AI": _on(v["i2v_parallax_ai"]),
-        "VEONONSTOP_I2V_PARALLAX_STOCK": _on(v["i2v_parallax_stock"]),
         "CINAI_MODEL": v["cinai_model"],
         "CINAI_ASPECT_RATIO": v["veo_ratio"],
         "CINAI_QUALITY": v["cinai_quality"],
@@ -475,14 +444,10 @@ def common_env(v: dict, post_action: str, settings_source: str = "pipeline") -> 
     elif ig == "veononstop":
         env["VEONONSTOP_IMGGEN_MODE"] = "banana"
         env["VEONONSTOP_BANANA_MODEL"] = v["veo_banana_model"]
-    if v["watermark"] == "logo":
-        env["WATERMARK_MODE"] = "logo"
-    if v["logo_mode"] != "individual" and v.get("logo_path") and Path(v["logo_path"]).exists():
-        env["LOGO_PATH"] = str(v["logo_path"])
     if v["prompt_mode"] == "single" and v.get("single_prompt_path") and Path(v["single_prompt_path"]).exists():
         env["SINGLE_PROMPT_FILE"] = str(v["single_prompt_path"])
-    env["BEGO_REF_STAGING"] = None          # референсов нет — старые значения из окружения убрать
-    env["BEGO_REF_MAP"] = None
+    # стайлгайд движения для «Адаптировать промпты под видео (GPT)»; не выбран — движок берёт универсальный
+    env["VEO_ADAPT_STYLE_FILE"] = str(v.get("motion_sg_path") or "").strip() or None
     env.update(stage_env(v))
     return env
 
@@ -513,7 +478,7 @@ def generation_inputs(v: dict) -> dict:
 
 def concat_inputs(v: dict) -> dict:
     """Всё, что получает склейка."""
-    return {**concat_section(v, str(v.get("logo_path") or "")),
+    return {**concat_section(v),
             **{k: str(v.get(k)) for k in ("zoom_supersample", "subtitle_phrase_unit", "subtitle_phrase_len")}}
 
 
@@ -521,7 +486,7 @@ def direction_inputs(v: dict) -> dict:
     """Всё, что получает режиссура."""
     env = common_env(v, post_action_for(v))
     return {**{k: env.get(k) for k in DIRECTION_ONLY_ENV},
-            **{k: v.get(k) for k in ("direction_mode", "sg_mode", "sg_global_path", "sg_adapt", "clip_mode")}}
+            **{k: v.get(k) for k in ("direction_mode", "sg_global_path", "sg_adapt", "clip_mode")}}
 
 
 def live_change(old: dict, new: dict) -> tuple[list[str], bool, bool, bool]:
@@ -554,8 +519,8 @@ def build_run(v: dict, source: Path, binding: FileBinding, python: str,
     inbox = paths.INBOX
     audio_key = source.name
 
-    sg_path = str(v.get("sg_global_path") or "") if v.get("sg_mode") == "one_for_all" else binding.style
-    process = [python, str(paths.CLI), "process", "--run",
+    sg_path = str(v.get("sg_global_path") or "")
+    process = [python, str(paths.CLI), "process",
                "--language", v["language"], "--clip-mode", v["clip_mode"],
                "--clip-min", str(v["clip_min"]), "--clip-max", str(v["clip_max"]),
                "--post-action", post_action, "--prompt-mode", v["prompt_mode"]]
@@ -568,10 +533,8 @@ def build_run(v: dict, source: Path, binding: FileBinding, python: str,
     adapt = v.get("sg_adapt") if binding.adapt is None else binding.adapt
     if adapt:
         process.append("--adapt-sg")
-    if v.get("sg_mode") == "one_for_all" and sg_path:
+    if sg_path:
         process += ["--style", sg_path]
-    elif v.get("sg_mode") == "individual" and sg_path:
-        process += ["--style-map", json.dumps({audio_key: sg_path}, ensure_ascii=False)]
     process += ["--file-list", json.dumps([str(inbox / audio_key)], ensure_ascii=False),
                 "--queue-dir", str(inbox)]
 
@@ -584,8 +547,6 @@ def build_run(v: dict, source: Path, binding: FileBinding, python: str,
     ig = "veononstop" if image_provider(v) else v["img_gen"]
     apply_env(env, common_env(v, post_action, settings_source))
     # зависящее от файла очереди
-    if v["logo_mode"] == "individual" and binding.logo and Path(binding.logo).exists():
-        env["BEGO_LOGO_MAP"] = json.dumps({audio_key: binding.logo}, ensure_ascii=False)
     if binding.cover and Path(binding.cover).exists():
         env["BEGO_COVER_MAP"] = json.dumps({audio_key: binding.cover}, ensure_ascii=False)
 
@@ -607,14 +568,8 @@ def build_run(v: dict, source: Path, binding: FileBinding, python: str,
         "img_gen": ig,
         "video_mode": v["video_mode"],
         "video_engine": "cinai" if cinai_video(v) else "veononstop",
-        "i2v_parallax": bool(v["i2v_parallax"]),
-        "i2v_parallax_method": str(v["i2v_parallax_method"])[:1],
-        "i2v_parallax_mix_perclip": bool(v["i2v_parallax_mix_perclip"]),
-        "i2v_parallax_every_n": int(v["i2v_parallax_every_n"]),
-        "i2v_parallax_ai": bool(v["i2v_parallax_ai"]),
-        "i2v_parallax_stock": bool(v["i2v_parallax_stock"]),
         "language": v["language"],
-        "concat": concat_section(v, str(v.get("logo_path") or "")),
+        "concat": concat_section(v),
     }
     env["BEGO_PIPELINE_CONFIG_JSON"] = json.dumps(pipe_cfg, ensure_ascii=False)
 

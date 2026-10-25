@@ -57,13 +57,6 @@ def _parse_bool(value: str) -> Optional[bool]:
     return text in ("1", "true", "yes", "on")
 
 
-def _resolve_project(value: str) -> Path:
-    candidate = Path(value)
-    if candidate.is_absolute():
-        return candidate
-    return Path(__file__).parent.parent / "projects" / candidate
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description="Watch generated/ and animate frames through CinAI")
     parser.add_argument("--project", required=True)
@@ -71,7 +64,6 @@ def main() -> int:
     parser.add_argument("--key-slot", default="1")
     parser.add_argument("--no-cancel", action="store_true")
     parser.add_argument("--aspect", default=None)
-    parser.add_argument("--poll", type=int, default=POLL_SECONDS)
     parser.add_argument("--model", default=None)
     parser.add_argument("--mode", default="i2v")
     parser.add_argument("--duration", type=int, default=None)
@@ -85,7 +77,7 @@ def main() -> int:
     parser.add_argument("--output-dir", default="vid_img")
     args = parser.parse_args()
 
-    project_path = _resolve_project(args.project)
+    project_path = Path(args.project)
     if not project_path.exists():
         print(f"[ERROR] Project not found: {project_path}")
         return 1
@@ -355,7 +347,7 @@ def main() -> int:
                         )
                     elif time.time() >= active_grace_deadline:
                         break
-                time.sleep(max(1, int(args.poll)))
+                time.sleep(POLL_SECONDS)
     finally:
         signal.signal(signal.SIGINT, original_sigint)
 

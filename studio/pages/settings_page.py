@@ -76,9 +76,9 @@ SECTIONS = [
     ]),
     ("cheapvibe", T("CheapVibeCode", "CheapVibeCode"), "◇", [
         fld("CHEAPVIBE_API_KEY", "CheapVibeCode API key",
-            T("Ключ sk-cvc-… для картинок GPT Image 2, Grok Imagine и Banana 2\n"
+            T("Ключ sk-cvc-… для картинок GPT Image 2\n"
               "(Конвейер → Генерация картинок → CheapVibeCode).",
-              "sk-cvc-… key for GPT Image 2, Grok Imagine and Banana 2 images\n"
+              "sk-cvc-… key for GPT Image 2 images\n"
               "(Pipeline → Image generation → CheapVibeCode)."), S),
         fld("CHEAPVIBE_API_BASE", T("Адрес API", "API address"),
             T("Необязательно. Пусто — https://ru.cheapvibecode.ru/v1.",

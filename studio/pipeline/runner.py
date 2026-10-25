@@ -178,7 +178,7 @@ class PipelineRunner(QObject):
         if cat:
             if phase == "done" and project:
                 try:
-                    upsert_concat(Path(project), concat_section(values, str(values.get("logo_path") or "")))
+                    upsert_concat(Path(project), concat_section(values))
                 except Exception as exc:  # noqa: BLE001
                     self.log.emit(f"Concat settings: {exc}", "WARNING")
                 self.log.emit(tr(T("  склейка этого файла возьмёт новые параметры, если ещё не началась",
@@ -324,7 +324,7 @@ class PipelineRunner(QObject):
             self.stage.emit(5)
             with st.lock:                                    # параметры склейки — последние из формы
                 cv = copy.deepcopy(st.values)
-            section = concat_section(cv, str(cv.get("logo_path") or ""))
+            section = concat_section(cv)
             cmd = concat_command(proj, section, paths.python_exe())
             env = apply_env(dict(plan.env), common_env(cv, post_action_for(cv), tag))
             self.log.emit(f"── Concat: {proj.name} ({section['render_mode']}, {section['bitrate']}) ──", "INFO")
@@ -350,7 +350,7 @@ class PipelineRunner(QObject):
             self._hand_off(project, cv, do_concat, concat_pool, concat_futs, handed)
 
         def on_line(line: str) -> None:
-            nonlocal queue_total, queue_index
+            nonlocal queue_index
             stripped = line.strip()
             if stripped and stripped[0] in procs.SPINNER_CHARS and "✅" not in line:
                 self.spinner.emit(stripped)
@@ -376,11 +376,6 @@ class PipelineRunner(QObject):
                 project = line.split(":", 1)[1].strip()
                 if project:
                     hand_off(project)
-                return
-            if line.startswith("QUEUE_UPDATE:"):
-                m = re.match(r"QUEUE_UPDATE:\s*(\d+)", line)
-                if m:
-                    queue_total = int(m.group(1))
                 return
             if "ПАЙПЛАЙН:" in line or "PIPELINE:" in line:
                 queue_index += 1
@@ -462,7 +457,7 @@ class PipelineRunner(QObject):
         """Проект готов к склейке: в фоновую очередь или сразу."""
         if v.get("concat_queue_enabled") and self._concat_queue is not None:
             try:
-                upsert_concat(Path(project), concat_section(v, str(v.get("logo_path") or "")))
+                upsert_concat(Path(project), concat_section(v))
                 self._concat_queue.enqueue(project)
                 handed[0] += 1
                 self.log.emit(tr(T(f"── Проект передан в очередь склейки: {Path(project).name} ──",

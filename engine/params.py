@@ -312,10 +312,6 @@ GPT_PASS2_PARALLEL = int(_gpt_parallel_raw) if _gpt_parallel_raw.isdigit() else 
 # Срезает ~180 слов × N клипов дублирования → модель влезает в лимит ответа на больших чанках.
 # Если секции нет — авто-fallback (модель пишет негатив сама). 1=вкл (дефолт), 0=выкл.
 PASS2_EXTERNALIZE_NEGATIVE = (os.getenv('PASS2_EXTERNALIZE_NEGATIVE', '') or '1').strip() not in ('0', 'false', 'no', '')
-# Pass 2 оптимизация: выносить hard-match подпись рефов '(MATCH the face...)' из вывода.
-# Модель пишет короткий [name_ref.jpg], скрипт дописывает подпись к ПЕРВОМУ появлению токена
-# (имя берётся из самого токена). Срезает ~40-80 слов в 96% промптов. 1=вкл (дефолт), 0=выкл.
-PASS2_EXTERNALIZE_REFMATCH = (os.getenv('PASS2_EXTERNALIZE_REFMATCH', '') or '1').strip() not in ('0', 'false', 'no', '')
 # Pass 2 оптимизация: выносить STYLE-блок из вывода модели (дописывать скриптом, как negative).
 # Срезает ещё ~120 слов × N клипов. 1=вкл (дефолт), 0=выкл.
 PASS2_EXTERNALIZE_STYLE = (os.getenv('PASS2_EXTERNALIZE_STYLE', '') or '1').strip() not in ('0', 'false', 'no', '')
@@ -360,11 +356,8 @@ VEONONSTOP_QUOTA_FALLBACK_T2V = (
     os.getenv('VEONONSTOP_QUOTA_FALLBACK_T2V', 'off') or 'off'
 ).strip().lower() in ('on', 'true', '1', 'yes')
 
-# Предполётная проверка рефов: тест до начала генерации (True = включена)
-REF_PREFLIGHT = os.getenv('REF_PREFLIGHT', 'true').lower() in ('true', '1', 'yes')
-
 # ============================================================================
-# РЕМИКСЕР (перерисовка рефов и i2v кадров, отклонённых модерацией)
+# РЕМИКСЕР (перерисовка i2v кадров, отклонённых модерацией)
 # ============================================================================
 
 # Выбор ремиксера: CinAI (cinai — модель из CINAI_REMIX_MODEL) или off.
@@ -372,9 +365,6 @@ REF_PREFLIGHT = os.getenv('REF_PREFLIGHT', 'true').lower() in ('true', '1', 'yes
 REMIX_ENGINE = os.getenv('REMIX_ENGINE', 'cinai').lower()
 if REMIX_ENGINE != 'off':
     REMIX_ENGINE = 'cinai'
-
-# Ремиксер выбран и для него есть доступ (сессия CinAI)
-REMIX_AVAILABLE = REMIX_ENGINE != 'off' and bool(os.getenv('CINAI_ACCESS_TOKEN', '').strip())
 
 # ============================================================================
 # НАСТРОЙКИ VEONONSTOP API (видеогенерация + картинки)
@@ -419,7 +409,7 @@ VERTEX_VIDEO_RESOLUTION = os.getenv('VERTEX_VIDEO_RESOLUTION', '').strip()
 VERTEX_IMAGE_PARALLEL = int(os.getenv('VERTEX_IMAGE_PARALLEL', '') or '2')
 VERTEX_VIDEO_PARALLEL = int(os.getenv('VERTEX_VIDEO_PARALLEL', '') or '2')
 
-# ---- CheapVibeCode: картинки gpt-image-2 / grok-imagine-image по OpenAI-совместимому API
+# ---- CheapVibeCode: картинки gpt-image-2 по OpenAI-совместимому API
 # (units/cheapvibe_client.py) ----
 CHEAPVIBE_API_KEY = os.getenv('CHEAPVIBE_API_KEY', '').strip()
 # RoyalTechno AI — видео Veo 3.1 (720p, $0.02 за клип), units/royaltechno_client.py.
@@ -466,8 +456,11 @@ if VEONONSTOP_ASPECT_RATIO not in ('16:9', '9:16'):
 # В интерфейсе — «Длительность под сцену» (VeoNonStop, Vertex, CinAI).
 VEONONSTOP_CUSTOM_DURATION = os.getenv('VEONONSTOP_CUSTOM_DURATION', 'on')
 
-# Режим imggen: imagen, banana, banana_ref
+# Режим imggen: imagen, banana, banana2. Режимы с референсами (banana_ref / banana2_ref)
+# убраны: старое значение из engine/.env сводится к тому же режиму без референсов.
 VEONONSTOP_IMGGEN_MODE = os.getenv('VEONONSTOP_IMGGEN_MODE', 'banana')
+VEONONSTOP_IMGGEN_MODE = {'banana_ref': 'banana', 'banana2_ref': 'banana2'}.get(
+    VEONONSTOP_IMGGEN_MODE.strip(), VEONONSTOP_IMGGEN_MODE.strip())
 
 # Порядок перебора banana-моделей, когда сервис отвечает
 # «ALL_COOKIES_EXHAUSTED_FOR_MODEL: <модель>» (HTTP 500). Это отдельный пул
@@ -520,9 +513,6 @@ VEONONSTOP_CENSOR_STREAK_LIMIT = max(
 VEONONSTOP_STATIC_FALLBACK_MODEL = os.getenv(
     'VEONONSTOP_STATIC_FALLBACK_MODEL', 'HARBOR_SEAL'
 )
-
-# Режим применения рефов: name_match (по именам из промпта) или use_all (все рефы на каждый промпт)
-VEONONSTOP_REF_MODE = os.getenv('VEONONSTOP_REF_MODE', 'name_match')
 
 # Задержка между запросами воркеров (секунды). Увеличь если много reCAPTCHA ошибок.
 # 3.0 = 24 воркера стартуют за 72с (было 10.0 = 230с). Уменьши если нужен более плотный старт.
@@ -660,49 +650,10 @@ PIPELINE_VISLIDE_INTERVAL  = int(os.getenv('PIPELINE_VISLIDE_INTERVAL', '') or '
 PIPELINE_IMG_GEN      = os.getenv('PIPELINE_IMG_GEN', '') or 'veononstop'
 if PIPELINE_IMG_GEN.strip().lower() == 'fastgen':
     PIPELINE_IMG_GEN = 'veononstop'
-# Режим видеогенерации: i2v | t2v | components | skip
+# Режим видеогенерации: i2v | t2v | skip
 PIPELINE_VIDEO_MODE   = os.getenv('PIPELINE_VIDEO_MODE', '') or 'i2v'
-# I2V: replace per-clip motion prompts with one of the user-editable parallax
-# templates. Mixed mode alternates parallax and normal per-clip prompts.
-VEONONSTOP_I2V_PARALLAX = (
-    os.getenv('VEONONSTOP_I2V_PARALLAX', 'false') or 'false'
-).strip().lower() in ('on', 'true', '1', 'yes')
-try:
-    VEONONSTOP_I2V_PARALLAX_METHOD = int(
-        os.getenv('VEONONSTOP_I2V_PARALLAX_METHOD', '1') or '1')
-except ValueError:
-    VEONONSTOP_I2V_PARALLAX_METHOD = 1
-# Нижняя граница 0, а НЕ 1: ноль — это режим «вперемешку» (parallax.PARALLAX_RANDOM),
-# в нём шаблон выбирается по номеру клипа. Прежний зажим `max(1, ...)` превращал его
-# в единицу прямо при чтении .env, поэтому пункт был виден в списке, выбирался,
-# сохранялся — и никогда не работал: генерация всегда шла первым шаблоном (29.08).
-VEONONSTOP_I2V_PARALLAX_METHOD = max(0, min(3, VEONONSTOP_I2V_PARALLAX_METHOD))
-VEONONSTOP_I2V_PARALLAX_MIX_PERCLIP = (
-    os.getenv('VEONONSTOP_I2V_PARALLAX_MIX_PERCLIP', 'false') or 'false'
-).strip().lower() in ('on', 'true', '1', 'yes')
-try:
-    VEONONSTOP_I2V_PARALLAX_EVERY_N = max(
-        1, int(os.getenv('VEONONSTOP_I2V_PARALLAX_EVERY_N', '2') or '2'))
-except ValueError:
-    VEONONSTOP_I2V_PARALLAX_EVERY_N = 2
-# КОМУ достаётся параллакс (галки рядом с самим параллаксом, 28.08). Раньше в
-# стандартном режиме он доставался только нейрокадрам — просто потому, что
-# сток и архивные фото в i2v не попадают вовсе: клипы с внешним источником
-# пропускаются генератором. Теперь охват выбирает пользователь.
-VEONONSTOP_I2V_PARALLAX_AI = (
-    os.getenv('VEONONSTOP_I2V_PARALLAX_AI', 'true') or 'true'
-).strip().lower() in ('on', 'true', '1', 'yes')
-VEONONSTOP_I2V_PARALLAX_STOCK = (
-    os.getenv('VEONONSTOP_I2V_PARALLAX_STOCK', 'false') or 'false'
-).strip().lower() in ('on', 'true', '1', 'yes')
-# Сколько ждать параллакс, когда все стадии закончили. Кадры, закрытые в самом
-# конце прогона, только-только легли в generated/ — резкий стоп не дал бы их
-# оживить. Не дождались за это время — стопаем и уходим в склейку, такие кадры
-# останутся статикой с зумом.
-VEONONSTOP_I2V_PARALLAX_WAIT_TIMEOUT = max(0, int(
-    os.getenv('VEONONSTOP_I2V_PARALLAX_WAIT_TIMEOUT', '500') or 500))
 # Оживлять кадры, НЕ дожидаясь конца генерации картинок. Решает только «когда»,
-# а не «что»: состав задаёт режим видео и галки параллакса. Выключено —
+# а не «что»: состав задаёт режим видео. Выключено —
 # оживление начинается после ImageGen, как было раньше.
 #
 # Поверх этой настройки работает шлюз, который пользователь не переключает:
@@ -716,8 +667,6 @@ VIDEO_LIVE_ANIMATE = (
 PIPELINE_PROMPT_MODE  = os.getenv('PIPELINE_PROMPT_MODE', '') or 'single'
 # Рендер: 720p | 1080p | fast
 PIPELINE_RENDER_MODE  = os.getenv('PIPELINE_RENDER_MODE', '') or '720p'
-# Ватермарка: as_is | blur_borders | skip
-PIPELINE_WATERMARK    = os.getenv('PIPELINE_WATERMARK', '') or 'as_is'
 
 # ============================================================================
 # НАСТРОЙКИ CINAI.TV (reverse API StudioChat, image generation)
@@ -740,15 +689,17 @@ CINAI_API_BASE = (os.getenv('CINAI_API_BASE', 'https://api.cinai.tv') or 'https:
 CINAI_APP_ID = (os.getenv('CINAI_APP_ID', 'runway-workflows') or 'runway-workflows').strip()
 # Модели картинок CinAI — ТОЛЬКО бесплатные: безлимитные на тарифе аккаунта
 # (pricing.plan_perks.<тариф>.type = unlimited в /api/entities/Model,
-# подтверждено /api/model-perks/status). Каждая проверена реальной генерацией
-# 11.10.2026. Платные и квотные (Grok, Midjourney — 50 в месяц, дальше кредиты)
-# сюда не входят: значение из старого .env вне списка заменяется умолчанием.
-# Cin Lite Flash (nano-banana-2-lite) тоже безлимитна, но на проверке CinAI
-# держал её отключённой («слишком много ошибок подряд») — в список не вошла.
+# подтверждено /api/model-perks/status). Набор и порядок задал пользователь
+# 25.10.2026 (как в studio/catalog.py): Banana Lite, Banana 2.1, Banana Pro,
+# CinGen 1.0 Flash image. Значение вне списка заменяется первой.
 CINAI_FREE_IMAGE_MODELS = (
-    'nano-banana-pro-test', 'nano-banana-2', 'nano-banana-2-lite-flow',
-    'cinai-g-image', 'cinai-lite-flash-1-1',
+    'nano-banana-2-lite-flow', 'cingen-1-1-image', 'nano-banana-pro-test',
+    'cingen-1-0-flash-image',
 )
+# Убранные модели -> преемники (та же базовая модель в каталоге CinAI): старые .env
+# переводятся, а не падают на первую модель списка.
+_CINAI_MODEL_RENAMED = {'nano-banana-2': 'cingen-1-1-image',
+                        'cinai-lite-flash-1-1': 'cingen-1-0-flash-image'}
 # Бесплатные модели «картинка → картинка» для ремиксера (у них есть вход картинки)
 CINAI_FREE_REMIX_MODELS = ('nano-banana-pro-test', 'nano-banana-2', 'cinai-g-image')
 
@@ -758,7 +709,12 @@ def _cinai_free(value: str, allowed: tuple) -> str:
     return value if value in allowed else allowed[0]
 
 
-CINAI_MODEL = _cinai_free(os.getenv('CINAI_MODEL', ''), CINAI_FREE_IMAGE_MODELS)
+def _cinai_image_model(value: str) -> str:
+    value = (value or '').strip()
+    return _cinai_free(_CINAI_MODEL_RENAMED.get(value, value), CINAI_FREE_IMAGE_MODELS)
+
+
+CINAI_MODEL = _cinai_image_model(os.getenv('CINAI_MODEL', ''))
 CINAI_REMIX_MODEL = _cinai_free(os.getenv('CINAI_REMIX_MODEL', ''), CINAI_FREE_REMIX_MODELS)
 CINAI_ASPECT_RATIO = (os.getenv('CINAI_ASPECT_RATIO', '16:9') or '16:9').strip()
 if CINAI_ASPECT_RATIO not in ('16:9', '9:16'):          # формат 1:1 из программы убран
@@ -790,8 +746,8 @@ except ValueError:
 
 # Директ-тайминг: заказывать у видео-модели длительность КАЖДОГО клипа
 # (из montage_plan), а не одну общую из настроек: ближайшую сверху из того, что
-# умеет модель (CinGen Video и Cin Flash 1.1 — 3..10с, Veo 3.1 Fast и Lite — 4/6/8с,
-# Seedance — 5/10с, Gemini Omni 1.1 Flash — 4/6/8/10с, Grok video — 6/10/15с).
+# умеет модель (Veo 3.1 Fast — 4/6/8с, Veo 3.2 Fast — 6/8с, Gemini Omni 1.1 Flash — 4/6/8/10с,
+# Grok video — 6/10/15с, CinGen Video 1.1 — 5..10с, CinGen Video 1.0 — 3..10с).
 # Лишний хвост подрезает concat.
 # В интерфейсе — та же галка «Длительность под сцену». У бесплатных моделей длину
 # соблюдает только t2v: при оживлении картинки они всегда отдают 8-10 с.
@@ -815,13 +771,13 @@ if PIPELINE_VIDEO_ENGINE not in ('veononstop', 'cinai'):
     PIPELINE_VIDEO_ENGINE = 'veononstop'
 CINAI_VIDEO_ENABLED = os.getenv('CINAI_VIDEO_ENABLED', 'false').lower() in ('true', '1', 'yes')
 # Видеомодели CinAI, доступные в программе (см. VIDEO_PROFILES в units/cinai_motion.py).
-# Первые три — бесплатные; Cin Flash 1.1 безлимитна на всех тарифах, Seedance 2.5 / 2.0
-# Dola бесплатны, Gemini Omni 1.1 Flash и Grok video — квота (Starter: 20 в месяц,
-# дальше кредиты). Значение вне списка заменяется первой моделью.
+# Набор и порядок задал пользователь 25.10.2026 (как в studio/catalog.py). На Starter
+# Veo 3.1 / 3.2 Fast безлимитны, Gemini Omni 1.1 Flash, Grok video и CinGen Video 1.1 —
+# квота (20 в месяц, дальше кредиты), CinGen Video 1.0 — за кредиты.
+# Значение вне списка заменяется первой моделью.
 CINAI_VIDEO_MODELS = (
-    'cinai-g-video', 'veo-3-1-fast-v3', 'veo-3-1-lite',
-    'cinai-omni-flash-1-1', 'seedance-2-5', 'seedance-2-0-lite-new',
-    'omni-1-1-flash', 'grok-video-i2v',
+    'veo-3-1-fast-v3', 'veo-3-2-fast', 'omni-1-1-flash', 'grok-video-i2v',
+    'cingen-video-1-1', 'cinai-g-video',
 )
 # «Veo 3.1 Fast» у CinAI теперь v3 (v2 из каталога убран 21.10.2026) — старые .env и
 # pipeline_config.json проектов переводятся, а не падают на первую модель списка.
@@ -952,8 +908,7 @@ INFOGRAPHIC_VERTEX_MODEL = (os.getenv('INFOGRAPHIC_VERTEX_MODEL', '') or 'gemini
 INFOGRAPHIC_CHEAPVIBE_MODEL = (os.getenv('INFOGRAPHIC_CHEAPVIBE_MODEL', '') or 'gpt-image-2').strip()
 INFOGRAPHIC_CHEAPVIBE_SIZE = (os.getenv('INFOGRAPHIC_CHEAPVIBE_SIZE', '') or '1536x1024').strip()
 INFOGRAPHIC_CHEAPVIBE_QUALITY = (os.getenv('INFOGRAPHIC_CHEAPVIBE_QUALITY', '') or 'medium').strip().lower()
-INFOGRAPHIC_CINAI_MODEL = _cinai_free(
-    os.getenv('INFOGRAPHIC_CINAI_MODEL', CINAI_MODEL) or CINAI_MODEL, CINAI_FREE_IMAGE_MODELS)
+INFOGRAPHIC_CINAI_MODEL = _cinai_image_model(os.getenv('INFOGRAPHIC_CINAI_MODEL', CINAI_MODEL) or CINAI_MODEL)
 INFOGRAPHIC_CINAI_ASPECT_RATIO = (
     os.getenv('INFOGRAPHIC_CINAI_ASPECT_RATIO', CINAI_ASPECT_RATIO)
     or CINAI_ASPECT_RATIO

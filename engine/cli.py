@@ -13,7 +13,7 @@ import logging
 import traceback
 import time
 from datetime import datetime as dt
-from typing import Optional, Tuple
+from typing import Optional
 
 
 from tqdm import tqdm
@@ -53,17 +53,11 @@ import params as config
 from units.speech_to_text import AssemblyAITranscriber, transcribe_audio
 from units.scene_director import direct_project
 from units.plan_validator import validate_file_exists
-from units.inbox_manager import (
-    get_ready_files,
-    get_sg_all_file,
-    get_all_style_guides_for_audio,
-    setup_project,
-)
+from units.inbox_manager import setup_project
 from units.veo_motion import generate_all_videos as veo_generate_all_videos
 from units.veo_stills import generate_all_images as veo_generate_all_images
 from units.cinai_stills import generate_all_images as cinai_generate_all_images
 from units.cinai_motion import generate_all_videos as cinai_generate_all_videos
-from units.ref_shrink import compress_refs
 
 
 POST_ACTION_CHOICES = [
@@ -122,7 +116,7 @@ def setup_logging(log_dir: Path) -> Path:
 def _save_failed_prompts(project_dir: str, stage: str, failed_count: int) -> None:
     """Сохраняет информацию о несгенерированных клипах в failed_prompts.txt.
 
-    stage: 'imggen', 'i2v', 't2v', 'components'
+    stage: 'imggen', 'i2v', 't2v'
     """
     p = Path(project_dir)
     failed_file = p / 'failed_prompts.txt'
@@ -163,7 +157,7 @@ def _save_failed_prompts(project_dir: str, stage: str, failed_count: int) -> Non
                 prompt = all_prompts.get(cid, f'(prompt #{cid} not found)')
                 missing.append((cid, prompt))
 
-    elif stage in ('i2v', 't2v', 'components'):
+    elif stage in ('i2v', 't2v'):
         vid_dir = p / 'vid_img'
         for cid in all_clip_ids:
             if not (vid_dir / f"{cid:03d}.mp4").exists():
@@ -338,7 +332,6 @@ def _run_infographic_images(p_dir: str, clip_ids: list[int] | None = None) -> di
     imggen_parallel = int(os.environ.get('BEGO_IMGGEN_PARALLEL',
                                          os.environ.get('VEONONSTOP_MAX_PARALLEL',
                                                         config.VEONONSTOP_MAX_PARALLEL)))
-    _skip_pf = os.environ.get('BEGO_SKIP_PREFLIGHT', '0') == '1'
     from units.source_ledger import materialize_static_images
 
     target_ids = clip_ids if clip_ids is not None else _infographic_clip_ids(p_dir)
@@ -378,8 +371,6 @@ def _run_infographic_images(p_dir: str, clip_ids: list[int] | None = None) -> di
                 clip_ids=target_ids,
                 aspect_ratio=ar,
                 active_keys=_resolve_veo_key(imggen_key_slot),
-                preflight=not _skip_pf,
-                silent=True,
                 include_infographics=True,
                 banana_model_key=getattr(config, 'INFOGRAPHIC_VEONONSTOP_BANANA_MODEL', None),
                 client_provider='veononstop',
@@ -389,7 +380,7 @@ def _run_infographic_images(p_dir: str, clip_ids: list[int] | None = None) -> di
                 raise RuntimeError("VERTEX_API_KEY / VERTEX_PROJECT_ID are not configured")
             result = veo_generate_all_images(
                 project_dir=p_dir, mode='banana', clip_ids=target_ids, aspect_ratio=ar,
-                preflight=False, silent=True, include_infographics=True,
+                include_infographics=True,
                 client_provider='vertex',
                 client_options={'model': getattr(config, 'INFOGRAPHIC_VERTEX_MODEL', None)},
             )
@@ -398,7 +389,7 @@ def _run_infographic_images(p_dir: str, clip_ids: list[int] | None = None) -> di
                 raise RuntimeError("CHEAPVIBE_API_KEY is not configured")
             result = veo_generate_all_images(
                 project_dir=p_dir, mode='banana', clip_ids=target_ids, aspect_ratio=ar,
-                preflight=False, silent=True, include_infographics=True,
+                include_infographics=True,
                 client_provider='cheapvibe',
                 client_options={'model': getattr(config, 'INFOGRAPHIC_CHEAPVIBE_MODEL', None),
                                 'size': getattr(config, 'INFOGRAPHIC_CHEAPVIBE_SIZE', None),
@@ -409,7 +400,7 @@ def _run_infographic_images(p_dir: str, clip_ids: list[int] | None = None) -> di
                 raise RuntimeError("VARAG_API_KEY is not configured")
             result = veo_generate_all_images(
                 project_dir=p_dir, mode='banana', clip_ids=target_ids, aspect_ratio=ar,
-                preflight=False, silent=True, include_infographics=True,
+                include_infographics=True,
                 client_provider='varag',
             )
         elif provider == 'cinai':
@@ -454,7 +445,7 @@ def _run_infographic_images(p_dir: str, clip_ids: list[int] | None = None) -> di
                         project_dir=p_dir, mode='banana', max_parallel=imggen_parallel,
                         clip_ids=target_ids, aspect_ratio=ar,
                         active_keys=_resolve_veo_key(imggen_key_slot),
-                        preflight=not _skip_pf, silent=True, include_infographics=True,
+                        include_infographics=True,
                         banana_model_key=getattr(config, 'INFOGRAPHIC_VEONONSTOP_BANANA_MODEL', None),
                         client_provider='veononstop')
                 print(f"  [Infographic] запасной {_next} отработал")
@@ -541,7 +532,7 @@ def _run_post_pipeline_silent(
         logging.exception("Stage intro gates failed for %s: %s",
                           project_dir, _gate_exc)
 
-    # Фоновые стадии (сток, моушн-графика, параллакс) — свои потоки; общий стоп-сигнал
+    # Фоновые стадии (сток, моушн-графика) — свои потоки; общий стоп-сигнал
     import threading as _bg_threading
     _stages_stop = _bg_threading.Event()   # «видео готово — стоп загрузку»
 
@@ -628,29 +619,20 @@ def _run_post_pipeline_silent(
             print(f"  [Motion graphics] стадия не стартовала (продолжаю без неё): {e}")
             logging.debug(traceback.format_exc())
 
-    # ── Параллакс готовым кадрам, фоном (28.08) ────────────────────────────
-    # Кому достаётся параллакс, решают галки рядом с ним: сток и Real Photo
-    # всегда, нейрокадры — только при выключенной видеогенерации (при
-    # работающем i2v их оживляет обычная стадия, она же ставит параллакс-промпт).
-    # Вотчер не ждёт конца стадий: список «каждый N-й» считается сразу по плану,
-    # а кадры уходят на оживление по мере появления картинок.
-    _parallax_thread = None
-    _parallax_stop = _bg_threading.Event()
     _vq_keys: list = []          # ключи видеоочереди; пусто = очередь не поднялась
     # ── Общая очередь генерации видео на прогон ────────────────────────────
-    # Рабочие нанимаются ОДИН раз, и все поставщики задач кладут работу сюда:
-    # стадия i2v и параллакс. Раньше каждый заводил свой пул и считал слоты
+    # Рабочие нанимаются ОДИН раз, и все вызовы стадии i2v за прогон кладут
+    # работу сюда. Раньше каждый заводил свой пул и считал слоты
     # ключа сам, не зная про других, — отсюда взаимное ожидание и обнуление
     # учёта задач в полёте. Очередь берётся по ключам видеостадии: слоты
     # принадлежат аккаунту, значит и считать их надо на ключ.
     # Очередь видео (и чистка «зомби-задач» на ключе при её старте) нужна, только
-    # если в прогоне будет видео: маршрут с i2v/t2v или параллакс. Раньше она
+    # если в прогоне будет видео: маршрут с i2v/t2v. Раньше она
     # поднималась при любом ключе VeoNonStop — даже с видео «Пропустить»
     # (прогон 10.10: сток 100%, генерация выключена, а VeoNonStop всё равно дёргался).
     _video_route = action not in ('skip', 'imggen', 'cinai')
-    _vq_needed = _video_route or bool(getattr(config, 'VEONONSTOP_I2V_PARALLAX', False))
     try:
-        if _vq_needed and _has_any_veo_key():
+        if _video_route and _has_any_veo_key():
             from units.motion_queue import get_queue as _get_video_queue
             _vq_keys = _resolve_veo_key(
                 os.environ.get('BEGO_VIDEO_KEY_SLOT')
@@ -661,8 +643,8 @@ def _run_post_pipeline_silent(
                 apply_key_limits as _apply_veo_limits,
                 build_clients as _build_veo_clients,
             )
-            # Клиенты поднимаем ОДИН раз на прогон и кладём в очередь: и стадия
-            # i2v, и параллакс возьмут готовых. Второй набор на те же ключи
+            # Клиенты поднимаем ОДИН раз на прогон и кладём в очередь: стадия
+            # i2v возьмёт готовых. Второй набор на те же ключи
             # обнулял бы учёт задач в полёте (модульные `_inflight_by_key`).
             # Чистка зомби здесь же — видеозадач этого прогона ещё нет, а
             # мусор от прошлых убрать надо, как это делала стадия при старте.
@@ -702,82 +684,6 @@ def _run_post_pipeline_silent(
         print(f"  [Очередь видео] не создана ({_vqe}) — стадии пойдут "
               f"своими пулами")
         logging.debug(traceback.format_exc())
-    # Единый список «кого паралаксить» — считаем ОДИН раз, здесь: маркеры стадий
-    # уже проставлены (Pass 1 + селектор Real Photo), интро-гейты отработали.
-    # Список ложится файлом в проект, и дальше по нему работают ОБА пути —
-    # наблюдатель и стадия i2v. Раньше каждый считал сам и по своему правилу:
-    # наблюдатель по позиции в списке, стадия по «номер клипа делится на N», —
-    # и на смешанном ролике нейрокадрам могло не достаться ни одного параллакса.
-    try:
-        if getattr(config, 'VEONONSTOP_I2V_PARALLAX', False):
-            from units import parallax_schedule as _px_plan_mod
-            _px_plan_data = _px_plan_mod.build(project_dir)
-            _px_ai_hits = len(set(_px_plan_data['ids'])
-                              & set(_px_plan_data['ai_eligible']))
-            _px_ext_hits = len(_px_plan_data['ids']) - _px_ai_hits
-            print(f"  [Параллакс] список на прогон: {len(_px_plan_data['ids'])} "
-                  f"кадр(ов) из {len(_px_plan_data['eligible'])} отмеченных "
-                  f"(каждый {_px_plan_data['every_n']}-й) — "
-                  f"нейрокадров {_px_ai_hits}, сток/архивы {_px_ext_hits}")
-    except Exception as _pxe:                              # noqa: BLE001
-        # Параллакс — украшение: без списка кадры просто останутся картинками.
-        print(f"  [Параллакс] список не посчитан ({_pxe}) — "
-              f"каждый путь возьмёт свой расчёт")
-        logging.debug(traceback.format_exc())
-    try:
-        if getattr(config, 'VEONONSTOP_I2V_PARALLAX', False) and not _has_any_veo_key():
-            from units.source_ledger import parallax_photo_sources as _px_photo_sources
-            if _px_photo_sources():
-                # нейрокадрам параллакс даёт и CinAI, а отдельный проход по сток-фото — только VeoNonStop
-                print("  [Параллакс] сток-фото оживляются только через VeoNonStop, а его ключа нет — "
-                      "они останутся картинками с зумом")
-        if getattr(config, 'VEONONSTOP_I2V_PARALLAX', False) and _has_any_veo_key():
-            from units.source_ledger import parallax_photo_sources
-            _px_sources = parallax_photo_sources()
-            _px_video_off = (
-                str(os.environ.get('PIPELINE_VIDEO_MODE')
-                    or getattr(config, 'PIPELINE_VIDEO_MODE', '')
-                    or '').strip().lower() == 'skip'
-            )
-            _px_ai = bool(
-                getattr(config, 'VEONONSTOP_I2V_PARALLAX_AI', True)
-            ) and _px_video_off
-            if _px_sources or _px_ai:
-                from units.parallax_autopick import watch_parallax as _watch_px
-
-                # Ключи — те же, что отмечены для видеостадии. Без этого
-                # генератор подставлял слот 1, и параллакс уходил на первый
-                # ключ независимо от чекбоксов: пользователь развёл картинки и
-                # видео по разным ключам, а вотчер всё равно лез туда, где идёт
-                # ImageGen, и они делили слоты одного аккаунта.
-                _px_keys = _resolve_veo_key(
-                    os.environ.get('BEGO_VIDEO_KEY_SLOT')
-                    or os.environ.get('VEONONSTOP_VIDEO_KEY_SLOT')
-                    or '1'
-                )
-
-                def _parallax_worker():
-                    try:
-                        _watch_px(project_dir, veo_generate_all_videos,
-                                  _px_sources, include_ai=_px_ai,
-                                  stop_event=_parallax_stop,
-                                  active_keys=_px_keys)
-                    except Exception as _pxe:              # noqa: BLE001
-                        # Кадр просто останется картинкой с зумом — прогон целее.
-                        print(f"  [Параллакс] вотчер упал: {str(_pxe)[:200]}")
-                        logging.debug(traceback.format_exc())
-
-                _parallax_thread = _bg_threading.Thread(
-                    target=_parallax_worker, daemon=True, name='parallax-bg')
-                _parallax_thread.start()
-                _px_names = ', '.join(
-                    sorted(_px_sources) + (['нейрокадры'] if _px_ai else []))
-                print(f"  [Параллакс] фоном: {_px_names} | ключ(и): "
-                      + ', '.join(f'Key{k}' for k in _px_keys))
-    except Exception as _pxe:                              # noqa: BLE001
-        print(f"  [Параллакс] не стартовал: {_pxe}")
-        logging.debug(traceback.format_exc())
-
     def _stage_media_count(where) -> int:
         """Сколько сцен уже закрыто материалом — признак ЖИВОЙ работы стадии.
 
@@ -1005,11 +911,8 @@ def _run_post_pipeline_silent(
 
     # `_has_any_veo_key` здесь БОЛЬШЕ НЕ ОБЪЯВЛЯЕМ — используется модульная
     # версия (она дословно та же). Локальная копия делала имя локальным для
-    # всей функции, и обращение к нему выше по коду падало с UnboundLocalError:
-    # фоновый параллакс (строка ~1483) вызывает эту проверку ДО того места, где
-    # стояло определение, поэтому вотчер не стартовал ни разу с 28.08 —
-    # в логе значилось безобидное «[Параллакс] не стартовал: cannot access
-    # local variable» (лог пользователя 29.08).
+    # всей функции, и обращение к нему выше по коду (очередь видео) падало
+    # с UnboundLocalError (лог пользователя 29.08).
 
     def _count_generated_images() -> int:
         gen_dir = Path(project_dir) / 'generated'
@@ -1059,7 +962,6 @@ def _run_post_pipeline_silent(
             single_prompt=_video_single_prompt(),
             active_keys=_resolve_veo_key(video_key_slot),
             clip_ids=clip_ids,
-            silent=True,
             prompts_file_path=prompts_file_path,
         )
 
@@ -1077,8 +979,6 @@ def _run_post_pipeline_silent(
                 aspect_ratio=ar,
                 active_keys=_resolve_veo_key(imggen_key_slot),
                 upscale_resolution=imggen_upscale,
-                preflight=not _skip_pf,
-                silent=True,
             )
         if provider == 'cinai':
             if not getattr(config, 'CINAI_ACCESS_TOKEN', ''):
@@ -1127,7 +1027,6 @@ def _run_post_pipeline_silent(
         mode: str,
         *,
         output_dir_name: str = "vid_img",
-        reference_dir: Optional[str] = None,
         prompts_file_path: Optional[str] = None,
     ) -> dict:
         if not getattr(config, 'CINAI_VIDEO_ENABLED', False):
@@ -1151,7 +1050,7 @@ def _run_post_pipeline_silent(
         # Вислайд: оживляем только свои клипы, остальные остаются слайдами.
         # Без этого CinAI оживлял ВСЕ сцены, и режим не работал.
         _vislide_ids = None
-        if vislide_interval >= 2 and mode in ('i2v', 'first_last'):
+        if vislide_interval >= 2 and mode == 'i2v':
             _vislide_ids = _get_vislide_clip_ids()
             if not _vislide_ids:
                 print("  [Vislide] no clips to animate — CinAI VideoGen skipped")
@@ -1176,7 +1075,6 @@ def _run_post_pipeline_silent(
             duration=getattr(config, 'CINAI_VIDEO_DURATION', 5),
             resolution=getattr(config, 'CINAI_VIDEO_RESOLUTION', ''),
             audio=None,          # у бесплатных видеомоделей CinAI звук не заказывается
-            reference_dir=reference_dir,
             prompts_file_path=prompts_file_path,
             output_dir_name=output_dir_name,
             silent=True,
@@ -1191,16 +1089,6 @@ def _run_post_pipeline_silent(
             _vislide_copy_static(_vislide_ids)
         return result
 
-    # ── REF SIZE PREFLIGHT ────────────────────────────────────────────────────
-    # Compress any refs that exceed 1.5 MB before any API calls touch them.
-    # (Primary compression runs in a background thread during transcription;
-    #  this call is a safety net for direct invocations and any leftovers.)
-    _ref_dir_pf = Path(project_dir) / 'ref'
-    if _ref_dir_pf.exists():
-        compress_refs(str(_ref_dir_pf), max_mb=5.0)
-    # ─────────────────────────────────────────────────────────────────────────
-
-    _skip_pf = os.environ.get('BEGO_SKIP_PREFLIGHT', '0') == '1'
 
     # ── Шапка лога: печатаем ПРОВАЙДЕРОВ, которые реально отработают ──────
     # `action` — внутренний алиас пост-действия, один на несколько движков:
@@ -1336,8 +1224,8 @@ def _run_post_pipeline_silent(
             print(f"  CinAI done: {ok} images -> generated/")
             # Кадры досчитались — открываем очередь видео, как это делают все
             # остальные ветки пост-действий. Здесь вызова не было вовсе, и
-            # связка «картинки CinAI + видео Off + галка снята» оставляла шлюз
-            # закрытым до конца прогона: параллакс не оживлял ни одного кадра.
+            # связка «картинки CinAI + галка снята» оставляла шлюз закрытым
+            # до конца прогона.
             _mark_inflight_imagegen_done()
             if img_failed > 0:
                 _save_failed_prompts(p_dir, 'imggen', img_failed)
@@ -1356,30 +1244,10 @@ def _run_post_pipeline_silent(
                 print("  [SKIP] VeoNonStop key not set in any slot (1-4)")
                 return
 
-            # Реальный видеорежим CinAI в композитной ветке: i2v (дефолт) или
-            # first_last — оба кормятся картинками из generated/, поэтому GUI
-            # маппит их на veo_i2v, а сам режим передаёт через CINAI_VIDEO_MODE.
-            # Дефолт конфига 't2v' сюда не пропускаем — t2v идёт голой веткой.
-            _cinai_video_mode = (
-                os.environ.get('CINAI_VIDEO_MODE')
-                or getattr(config, 'CINAI_VIDEO_MODE', 'i2v')
-                or 'i2v'
-            ).strip().lower()
-            if _cinai_video_mode not in ('i2v', 'first_last'):
-                _cinai_video_mode = 'i2v'
-            # Inflight-вотчер умеет только i2v (live_cinai.py --mode i2v);
-            # для first_last честно уходим в финализированную ветку после ImageGen.
-            _cinai_inflight_unsupported = (
-                _cinai_video_selected and _cinai_video_mode != 'i2v'
-            )
-            if inflight_mode and _cinai_inflight_unsupported:
-                print("  [INFLIGHT] CinAI first_last не поддерживает inflight — "
-                      "финализированная генерация после ImageGen")
-
             # Inflight: start live_veo.py so it animates images as they appear
             _watch_proc = None
             _watch_ready = _th.Event()
-            if inflight_mode and not _cinai_inflight_unsupported:
+            if inflight_mode:
                 if _should_adapt:
                     # Deferred watcher: wait for adapt in background, don't block imggen
                     def _launch_watcher_after_adapt_v():
@@ -1423,7 +1291,7 @@ def _run_post_pipeline_silent(
             # Липкая нода включается галкой в GUI (CINAI_VIDEO_CHAIN):
             # выключил — идём раздельным путём ImageGen → i2v, чтобы можно
             # было сравнить скорость на своём материале.
-            if (_cinai_video_selected and _cinai_video_mode == 'i2v'
+            if (_cinai_video_selected
                     and img_source == 'cinai' and not inflight_mode
                     and getattr(config, 'CINAI_VIDEO_CHAIN', True)
                     and getattr(config, 'CINAI_ACCESS_TOKEN', '')
@@ -1481,9 +1349,7 @@ def _run_post_pipeline_silent(
 
             if ok > 0:
                 _inflight_ok = False
-                if inflight_mode and not _cinai_inflight_unsupported:
-                    # при first_last вотчер не стартовал — _watch_ready никто
-                    # не взведёт, ждать её значит зависнуть на 11 минут
+                if inflight_mode:
                     _watch_ready.wait(timeout=660)
                 if inflight_mode and _watch_proc is not None:
                     _inflight_ok = _wait_inflight_watcher(_watch_proc, p_dir)
@@ -1493,7 +1359,7 @@ def _run_post_pipeline_silent(
                 if (not (inflight_mode and _watch_proc is not None and _inflight_ok)
                         and _cinai_video_selected):
                     _cinai_result = _run_cinai_video_stage(
-                        _cinai_video_mode,
+                        'i2v',
                         prompts_file_path=_adapt_result[0] if _adapt_result[0] else None,
                     )
                     vid_failed = int(_cinai_result.get('failed', 0) or 0)
@@ -1523,7 +1389,6 @@ def _run_post_pipeline_silent(
                         single_prompt=single_prompt,
                         active_keys=vid_keys,
                         clip_ids=_vislide_ids,
-                        silent=True,
                         prompts_file_path=_adapt_result[0],
                     )
                     vid_failed = vid_result.get('failed', 0)
@@ -1599,7 +1464,6 @@ def _run_post_pipeline_silent(
                 max_parallel=video_parallel, aspect_ratio=ar,
                 active_keys=vid_keys,
                 clip_ids=_vislide_ids,
-                silent=True,
             )
             vid_failed = vid_result.get('failed', 0)
             print(f"  {action} done -> vid_img/")
@@ -1747,8 +1611,7 @@ def _run_post_pipeline_silent(
                     # Догенерация идёт ТЕМ ЖЕ генератором, что выбран для проекта
                     # (PIPELINE_IMG_GEN — та же настройка, по которой ветвится основной
                     # пайплайн). Раньше был хардкод VeoNonStop: проект на другом
-                    # генераторе получал догенерацию через VeoNonStop (чужие ключи/стиль),
-                    # а при banana_ref без рефов imggen падал.
+                    # генераторе получал догенерацию через VeoNonStop (чужие ключи/стиль).
                     _fb_src = (os.environ.get('PIPELINE_IMG_GEN')
                                or getattr(config, 'PIPELINE_IMG_GEN', 'veononstop') or 'veononstop').lower()
 
@@ -1815,69 +1678,14 @@ def _run_post_pipeline_silent(
                         else:
                             # veononstop (или неизвестный источник → безопасный дефолт)
                             from units.veo_stills import generate_all_images as _fb_imggen
-                            _fb_mode = (getattr(config, 'VEONONSTOP_IMGGEN_MODE', 'imagen') or 'imagen').strip()
-                            # banana_ref/banana2_ref грузят style-reference из project/ref/.
-                            # Для догенерации одиночных клипов рефов может не быть → imggen
-                            # кинет ошибку. Проверяем и откатываемся на imagen.
-                            if _fb_mode in ('banana_ref', 'banana2_ref'):
-                                _ref_dir = Path(project_dir) / 'ref'
-                                _has_refs = _ref_dir.is_dir() and any(
-                                    p.suffix.lower() in ('.jpg', '.jpeg', '.png', '.webp')
-                                    for p in _ref_dir.iterdir() if p.is_file()
-                                )
-                                if not _has_refs:
-                                    print(f"  [Pre-concat fallback] режим {_fb_mode}, но в project/ref/ нет "
-                                          f"рефов → откат на imagen")
-                                    _fb_mode = 'imagen'
-                            _fb_imggen(project_dir=p_dir, mode=_fb_mode, clip_ids=_undelivered,
-                                       silent=True, preflight=False)
+                            _fb_mode = (getattr(config, 'VEONONSTOP_IMGGEN_MODE', 'banana') or 'banana').strip()
+                            _fb_imggen(project_dir=p_dir, mode=_fb_mode, clip_ids=_undelivered)
                     except Exception as _ge:
                         print(f"  [Pre-concat fallback] ⚠️  Догенерация не удалась: {_ge}")
                         logging.debug(traceback.format_exc())
         except Exception as _fe:
             print(f"  [Pre-concat fallback] пропущен: {_fe}")
             logging.debug(traceback.format_exc())
-
-    # ── Параллакс готовым фото (сток / архивы), стандартный режим ───────────
-    # Нейрокадры получают параллакс внутри обычного i2v, а сток и архивные фото
-    # туда не попадают вовсе: генератор пропускает клипы с внешним источником.
-    # Поэтому им нужен отдельный проход тем же veo i2v с параллакс-промптом —
-    # ровно тот, что давно работает в Auto Visual Story. Идёт ПОСЛЕ фолбэка,
-    # когда все источники уже разложили свои файлы, и не зависит от режима
-    # видеогенерации: выключенное оживление («Off») означает «не делать
-    # нейровидео», а не «не делать параллакс» (задание пользователя 28.08).
-    # Вотчер работал фоном рядом со стадиями — здесь даём ему доработать.
-    # Кадры, закрытые в самом конце прогона, только легли в generated/, и
-    # резкий стоп не дал бы их оживить. Поэтому сначала ЖДЁМ отмашки, как ждём
-    # ютуб и сток, и только потом рубим (задание пользователя 28.08).
-    if _parallax_thread is not None:
-        # Правило вынесено в `parallax_wait_limit` — его можно прогнать тестом
-        # на том же окружении, с которым стадию запускает интерфейс.
-        _px_wait, _px_no_limit = parallax_wait_limit(_vq_keys)
-        if _px_wait is None and _parallax_thread.is_alive():
-            print(f"  [Параллакс] остальные стадии готовы; жду без ограничения: "
-                  f"{_px_no_limit}")
-            # Отмашка «источники отработали, новых кадров не будет» — ОБЯЗАТЕЛЬНА
-            # перед ожиданием без предела. Наблюдатель выходит из цикла, только
-            # когда закрыты все выбранные кадры, а часть их может не появиться
-            # никогда: при `ImgGen=Skip` нейрокадры в списке есть, а картинок
-            # для них не делает никто. Раньше его вытаскивал таймаут; без
-            # отмашки ожидание без предела повесило бы прогон навсегда.
-            # Работу это не рубит: по отмашке наблюдатель кладёт в очередь всё
-            # уже готовое и дожидается своих задач (auto_visual_parallax.py:275).
-            _parallax_stop.set()
-            _parallax_thread.join()
-        elif _px_wait and _parallax_thread.is_alive():
-            print(f"  [Параллакс] остальные стадии готовы; жду отмашки "
-                  f"до {_px_wait}с")
-            _parallax_thread.join(timeout=_px_wait)
-        if _parallax_thread.is_alive():
-            print("  [Параллакс] не уложился — стоп; оставшиеся кадры идут "
-                  "статикой с зумом")
-            _parallax_stop.set()
-            _parallax_thread.join(timeout=120)   # грейс на текущую партию
-        else:
-            print("  [Параллакс] закончил")
 
     # Очередь видео больше не нужна: все поставщики задач отработали. Начатые
     # задачи доигрывают, новые не принимаются.
@@ -1950,8 +1758,7 @@ def video_queue_hold_reason(video_keys: list) -> Optional[str]:
     шлюз на пустом месте, а открыть его было некому: при `ImgGen=Skip`
     интерфейс отдаёт `post_action='skip'` (begoframe.py:13458), ни одна ветка
     пост-действий не выполняется, и `_mark_inflight_imagegen_done` —
-    единственный, кто снимает шлюз, — не вызывается. Параллакс простаивал весь
-    прогон и упирался в таймаут, хотя работать ему никто не мешал.
+    единственный, кто снимает шлюз, — не вызывается.
     """
     provider = (
         os.environ.get('PIPELINE_IMG_GEN')
@@ -1986,40 +1793,6 @@ def video_queue_hold_reason(video_keys: list) -> Optional[str]:
                 + ', '.join(f'Key{k}' for k in shared)
                 + ' — слоты ключа общие на картинки и видео')
     return None
-
-
-def parallax_wait_limit(video_keys: list) -> Tuple[Optional[int], str]:
-    """Сколько ждать параллакс, когда остальные стадии готовы.
-
-    Возвращает `(секунды, причина)`; `секунды is None` — ждать без предела.
-
-    Таймаут уместен, пока параллакс — украшение: основную массу оживляет стадия
-    i2v, а он добирает сток с архивами, и прогон не должен висеть из-за добавки.
-    Мерить его этим остатком нечестно в двух случаях:
-
-      • видеогенерация выключена — параллакс ЕДИНСТВЕННЫЙ, кто делает движение
-        в ролике; обрубить его значит отдать ролик статикой;
-      • он простоял под шлюзом всю генерацию кадров — работать начал только что,
-        и весь объём целиком попадает в остаток.
-
-    Насовсем не зависнет: стоп в интерфейсе гасит задачи на ключе.
-    """
-    video_off = (
-        str(os.environ.get('PIPELINE_VIDEO_MODE')
-            or getattr(config, 'PIPELINE_VIDEO_MODE', '')
-            or '').strip().lower() == 'skip'
-    )
-    if video_off:
-        return None, 'видеогенерация выключена — оживляет только он'
-    try:
-        from units.motion_queue import get_queue as _get_vq
-        queue = _get_vq(video_keys or [])
-        if queue is not None and queue.was_held:
-            return None, 'он ждал под шлюзом, пока шли кадры'
-    except Exception as exc:                                   # noqa: BLE001
-        logging.debug("Очередь видео: состояние шлюза неизвестно: %s", exc)
-    return max(0, int(getattr(
-        config, 'VEONONSTOP_I2V_PARALLAX_WAIT_TIMEOUT', 200))), ''
 
 
 def _resolve_veo_key(slot: str) -> list:
@@ -2066,7 +1839,6 @@ def _vislide_clip_ids(all_clips: list, interval: int, intro_dur: int = 0) -> lis
 
 def cmd_process_queue(args):
     """Команда: обработка файлов из выбранной очереди."""
-    run_pipeline = getattr(args, 'run', False)
     language_code = getattr(args, 'language', None) or config.ASSEMBLYAI_LANGUAGE_CODE
 
     # Логгирование — сразу при старте, всегда
@@ -2075,8 +1847,6 @@ def cmd_process_queue(args):
 
     print("\n" + "="*60)
     print("ОБРАБОТКА ОЧЕРЕДИ — Director: GPT (Codex)")
-    if run_pipeline:
-        print("+ АВТОЗАПУСК ПАЙПЛАЙНА (транскрипция + режиссура)")
     print("="*60)
     print(f"📝 Лог-файл: {log_file}")
 
@@ -2098,44 +1868,6 @@ def cmd_process_queue(args):
         config.ACTIVE_CLIP_MIN_DURATION = config.SLIDESHOW_CLIP_MIN_DURATION
         config.ACTIVE_CLIP_MAX_DURATION = config.SLIDESHOW_CLIP_MAX_DURATION
         print(f"  → Вислайд-режим (каждый {vislide_interval}-й оживляется): клипы {config.ACTIVE_CLIP_MIN_DURATION}-{config.ACTIVE_CLIP_MAX_DURATION}с")
-    else:
-        print("Что создаём?")
-        print(f"  [1] Видео      (Veo3-фрагменты)   клипы {config.VIDEO_CLIP_MIN_DURATION}-{config.VIDEO_CLIP_MAX_DURATION}с  (Enter = по умолчанию)")
-        print(f"  [2] Слайдшоу   (картинки)          клипы {config.SLIDESHOW_CLIP_MIN_DURATION}-{config.SLIDESHOW_CLIP_MAX_DURATION}с")
-        print(f"  [3] Вислайд    (каждый N-й оживл.) клипы {config.SLIDESHOW_CLIP_MIN_DURATION}-{config.SLIDESHOW_CLIP_MAX_DURATION}с")
-        print()
-        while True:
-            mode_choice = input("Ваш выбор [1/2/3]: ").strip()
-            if mode_choice in ('', '1'):
-                clip_mode = 'video'
-                config.ACTIVE_CLIP_MIN_DURATION = config.VIDEO_CLIP_MIN_DURATION
-                config.ACTIVE_CLIP_MAX_DURATION = config.VIDEO_CLIP_MAX_DURATION
-                print(f"  → Видеорежим: клипы {config.ACTIVE_CLIP_MIN_DURATION}-{config.ACTIVE_CLIP_MAX_DURATION}с")
-                break
-            elif mode_choice == '2':
-                clip_mode = 'slideshow'
-                config.ACTIVE_CLIP_MIN_DURATION = config.SLIDESHOW_CLIP_MIN_DURATION
-                config.ACTIVE_CLIP_MAX_DURATION = config.SLIDESHOW_CLIP_MAX_DURATION
-                print(f"  → Слайдшоурежим: клипы {config.ACTIVE_CLIP_MIN_DURATION}-{config.ACTIVE_CLIP_MAX_DURATION}с")
-                break
-            elif mode_choice == '3':
-                clip_mode = 'vislide'
-                if vislide_interval < 2:
-                    vislide_interval = 3
-                config.ACTIVE_CLIP_MIN_DURATION = config.SLIDESHOW_CLIP_MIN_DURATION
-                config.ACTIVE_CLIP_MAX_DURATION = config.SLIDESHOW_CLIP_MAX_DURATION
-                while True:
-                    n_str = input(f"  Каждый N-й клип оживлять [default={vislide_interval}]: ").strip()
-                    if not n_str:
-                        break
-                    if n_str.isdigit() and int(n_str) >= 2:
-                        vislide_interval = int(n_str)
-                        break
-                    print("  Введите число >= 2")
-                print(f"  → Вислайд-режим (каждый {vislide_interval}-й): клипы {config.ACTIVE_CLIP_MIN_DURATION}-{config.ACTIVE_CLIP_MAX_DURATION}с")
-                break
-            else:
-                print("  Введите 1, 2 или 3 (Enter = видео)")
 
     # Переопределение длительности клипов из CLI (--clip-min / --clip-max)
     clip_min_arg = getattr(args, 'clip_min', None)
@@ -2154,12 +1886,7 @@ def cmd_process_queue(args):
 
     # Пути к папкам
     base_dir = Path(__file__).parent.parent
-    _queue_dir_arg = getattr(args, 'queue_dir', None)
-    if _queue_dir_arg and Path(_queue_dir_arg).is_dir():
-        ready_dir = Path(_queue_dir_arg)
-        print(f"\n[GUI] Queue dir: {ready_dir.name}/")
-    else:
-        ready_dir = base_dir / 'inbox'
+    ready_dir = Path(args.queue_dir)
     projects_dir = base_dir / 'projects'
     concat_script = _engine_script('assemble.py')
 
@@ -2172,129 +1899,32 @@ def cmd_process_queue(args):
         projects_dir.mkdir(parents=True, exist_ok=True)
         print(f"✅ Папка projects создана: {projects_dir}")
 
-    # Получение списка файлов
-    audio_files = get_ready_files(ready_dir)
-
-    # --file-list из GUI: сохраняем порядок загрузки (обходит алфавитную сортировку).
-    # ВАЖНО: при переданном --file-list полный скан папки очереди ЗАПРЕЩЁН.
-    # Раньше пропавший файл (или битый JSON) молча оставлял audio_files = полный
-    # скан inbox/ — запуск обрабатывал ЧУЖИЕ файлы очереди с чужим слепком
-    # настроек и мог повторно прогнать уже обработанный файл (дубль проекта).
-    # Теперь: явная ошибка + exit 1 (GUI покажет "Phase failed" и пойдёт к следующему файлу).
-    _file_list_raw = getattr(args, 'file_list', None)
-    if _file_list_raw:
-        try:
-            import json as _json_fl
-            _fl_all = [Path(p) for p in _json_fl.loads(_file_list_raw)]
-        except Exception as _fle:
-            print(f"\n[ERROR] --file-list не разобран: {_fle}")
-            print("   Скан папки очереди при --file-list запрещён — запуск прерван.")
-            sys.exit(1)
-        _fl_missing = [p for p in _fl_all if not p.exists()]
-        _fl = [p for p in _fl_all if p.exists()]
-        for _mp in _fl_missing:
-            print(f"[ERROR] Файл очереди не найден: {_mp}")
-        if not _fl:
-            print("\n[ERROR] Ни один файл из --file-list не существует. Запуск прерван (скан папки запрещён).")
-            sys.exit(1)
-        audio_files = _fl
-        _miss_note = f"  (пропущено отсутствующих: {len(_fl_missing)})" if _fl_missing else ""
-        print(f"\n[GUI] File list: {len(audio_files)} file(s) in GUI load order{_miss_note}")
-
+    # Файлы очереди — списком из программы, в её порядке. Папку очереди не сканируем:
+    # иначе запуск обработал бы чужие файлы очереди с чужим слепком настроек.
+    # Пропавший файл или битый JSON — явная ошибка (GUI покажет "Phase failed"
+    # и пойдёт к следующему файлу).
+    try:
+        _fl_all = [Path(p) for p in json.loads(args.file_list)]
+    except Exception as _fle:
+        print(f"\n[ERROR] --file-list не разобран: {_fle}")
+        sys.exit(1)
+    _fl_missing = [p for p in _fl_all if not p.exists()]
+    audio_files = [p for p in _fl_all if p.exists()]
+    for _mp in _fl_missing:
+        print(f"[ERROR] Файл очереди не найден: {_mp}")
     if not audio_files:
-        print(f"\n[WARN] В очереди нет входных файлов")
-        print(f"   Папка: {ready_dir}")
-        print(f"   Положите туда .wav .mp3 .flac .m4a .aac или видео .mp4 .mov .mkv .webm .avi .m4v")
-        sys.exit(0)
+        print("\n[ERROR] Ни один файл из --file-list не существует. Запуск прерван.")
+        sys.exit(1)
+    _miss_note = f"  (пропущено отсутствующих: {len(_fl_missing)})" if _fl_missing else ""
+    print(f"\n[GUI] File list: {len(audio_files)} file(s) in GUI load order{_miss_note}")
 
     print(f"\nНайдено файлов: {len(audio_files)}")
     for f in audio_files:
         print(f"   - {f.name}")
 
-    # Парсим --ref-map (индивидуальные рефы из GUI: {"audio.wav": "/path/.pending_refs/stem/"})
-    import json as _json
-    _ref_map_raw = getattr(args, 'ref_map', None)
-    if _ref_map_raw:
-        os.environ['BEGO_REF_MAP'] = _ref_map_raw
-        print(f"\n[GUI] Ref map: индивидуальные рефы для {len(_json.loads(_ref_map_raw))} файлов")
-
-    # Парсим --style-map (индивидуальные стили из GUI: {"audio.mp3": "/path/sg.txt"})
-    _style_map_raw = getattr(args, 'style_map', None)
-    style_map = {}
-    if _style_map_raw:
-        try:
-            style_map = _json.loads(_style_map_raw)
-            print(f"\n[GUI] Style map: {len(style_map)} audio->SG mapping(s) — автоматический поиск отключён")
-            for _a, _s in style_map.items():
-                print(f"   {_a} -> {Path(_s).name}")
-        except Exception as e:
-            print(f"\n[WARN] Не удалось разобрать --style-map: {e}. Используем автопоиск.")
-            style_map = {}
-
-    # ПРОВЕРКА НА КОНФЛИКТ SG_ALL + ИНДИВИДУАЛЬНЫЕ
-    # Пропускаем если стили переданы явно через GUI (--style или --style-map)
-    sg_all_file = None
-    use_sg_all = False
-    if style_map or getattr(args, 'style', None):
-        # Стили переданы явно из GUI — автоматический поиск не требуется
-        pass
-    else:
-        print("\n" + "="*60)
-        print("ПРОВЕРКА STYLE GUIDES")
-        print("="*60)
-
-        sg_all_file = get_sg_all_file(ready_dir)
-
-        if sg_all_file:
-            print(f"\n✅ SG_ALL найден: {sg_all_file.name}")
-
-            # Проверяем есть ли индивидуальные
-            individual_guides = []
-            for audio_file in audio_files:
-                guides = get_all_style_guides_for_audio(audio_file, ready_dir)
-                individual_guides.extend(guides)
-
-            if individual_guides:
-                print(f"\n⚠️  НАЙДЕНЫ ИНДИВИДУАЛЬНЫЕ STYLE GUIDES!")
-                print(f"   Количество: {len(individual_guides)}")
-                for g in individual_guides:
-                    print(f"   • {g.name}")
-
-                print("\n" + "="*60)
-                print("ВЫБЕРИТЕ ДЕЙСТВИЕ:")
-                print("="*60)
-                print("  1. Использовать SG_ALL для ВСЕХ аудио")
-                print("  2. Использовать индивидуальные для каждого аудио")
-                print("  3. Временно заморозить SG_ALL (переименовать в .bak)")
-                print()
-
-                try:
-                    choice = input("Введите номер (1/2/3): ").strip()
-                except EOFError:
-                    choice = '2'
-                    print(f"[non-interactive] auto-selected: 2 (individual style guides)")
-
-                if choice == '1':
-                    print(f"\n✅ Будет использован SG_ALL: {sg_all_file.name}")
-                    use_sg_all = True
-                elif choice == '2':
-                    print(f"\n✅ Будут использованы индивидуальные style guides")
-                    use_sg_all = False
-                elif choice == '3':
-                    # Переименовываем SG_ALL
-                    bak_name = sg_all_file.name + '.bak'
-                    sg_all_file.rename(sg_all_file.parent / bak_name)
-                    print(f"\n✅ SG_ALL заморожен: {bak_name}")
-                    use_sg_all = False
-                else:
-                    print(f"\n⚠️  Неверный выбор, используем SG_ALL по умолчанию")
-                    use_sg_all = True
-            else:
-                print(f"\n✅ Индивидуальные style guides не найдены")
-                use_sg_all = True
-        else:
-            print(f"\nℹ️  SG_ALL не найден, будут использованы индивидуальные style guides")
-            use_sg_all = False
+    # Стайлгайд один на всю очередь — его передаёт GUI (--style)
+    style_arg = getattr(args, 'style', None)
+    style_guide = Path(style_arg) if style_arg else None
 
     # Обработка каждого файла
     print("\n" + "="*60)
@@ -2304,41 +1934,15 @@ def cmd_process_queue(args):
     # Инициализация списка ошибок
     errors = []
     success_count = 0
-    _processed_names: set = set()  # track processed filenames for live queue rescan
 
-    # Определяем нужно ли копировать аудио (если несколько style guides)
-    copy_audio = False
-    if not use_sg_all:
-        # Проверяем есть ли несколько style guides для одного аудио
-        for audio_file in audio_files:
-            guides = get_all_style_guides_for_audio(audio_file, ready_dir)
-            if len(guides) > 1:
-                copy_audio = True
-                break
-
-    # Queue loop: process files, rescan for new ones after each project
-    _queue_index = 0
-    while _queue_index < len(audio_files):
-        audio_file = audio_files[_queue_index]
-        _queue_index += 1
-        _processed_names.add(audio_file.name)
+    for _queue_index, audio_file in enumerate(audio_files, start=1):
         print(f"\n  [{_queue_index}/{len(audio_files)}] {audio_file.name}")
         try:
-            # Определяем какой style guide использовать
-            if style_map and audio_file.name in style_map:
-                style_guide = Path(style_map[audio_file.name])  # индивидуальный из GUI
-            elif getattr(args, 'style', None):
-                style_guide = Path(args.style)  # один для всех из GUI
-            elif use_sg_all and sg_all_file:
-                style_guide = sg_all_file
-            else:
-                style_guide = None  # Будет найден автоматически по имени в очереди
-            
             # Настройка проекта
-            project_info = setup_project(audio_file, ready_dir, projects_dir, concat_script, style_guide, copy_audio)
+            project_info = setup_project(audio_file, ready_dir, projects_dir, concat_script, style_guide)
 
             # Удаление исходного файла из очереди (только если проект создан успешно)
-            if not copy_audio and audio_file.exists():
+            if audio_file.exists():
                 try:
                     audio_file.unlink()
                     print(f"   [OK] Аудиофайл перемещён: {audio_file.name}")
@@ -2352,193 +1956,149 @@ def cmd_process_queue(args):
 
             # Запуск полного пайплайна сразу после создания проекта
             pipeline_ok = True
-            if run_pipeline:
-                audio_path = Path(project_info['audio_file'])
-                style_path = Path(project_info['style_guide']) if project_info.get('style_guide') else None
-                project_name = project_info['name']
-                project_dir = Path(project_info['project_dir'])
-                transcription_path = Path(project_info['transcription'])
+            audio_path = Path(project_info['audio_file'])
+            style_path = Path(project_info['style_guide']) if project_info.get('style_guide') else None
+            project_name = project_info['name']
+            project_dir = Path(project_info['project_dir'])
+            transcription_path = Path(project_info['transcription'])
 
-                print(f"\n{'='*60}")
-                print(f"ПАЙПЛАЙН: {project_name}")
-                print(f"{'='*60}")
+            print(f"\n{'='*60}")
+            print(f"ПАЙПЛАЙН: {project_name}")
+            print(f"{'='*60}")
 
-                if not style_path or not style_path.exists():
-                    print(f"   [WARN] Style guide не найден, пайплайн пропущен")
-                else:
-                    _full_log_path = project_dir / f'{project_name}_full.log'
-                    _full_log_fh = open(_full_log_path, 'w', encoding='utf-8', errors='replace')
-                    _orig_stdout = sys.stdout
-                    sys.stdout = _TeeStream(_orig_stdout, _full_log_fh)
-                    # Лог проекта обязан быть ПОЛНЫМ. Раньше сюда шёл только
-                    # stdout: всё, что идёт через logging (в т.ч. причины вроде
-                    # «[stock] промптер не сработал: …»), писалось в stderr и в
-                    # общий agent/logs — в папке проекта их не было вовсе, и
-                    # разбор чужого прогона упирался в «пришлите второй файл»
-                    # (разбор жалоб 29.08).
-                    #
-                    # Два канала, без дублей: хендлер логгера пишет через ТОТ ЖЕ
-                    # файловый объект (второй FileHandler на тот же путь спорил
-                    # бы за позицию записи), а tee на stderr ловит то, что печатают
-                    # мимо logging — трейсбеки и сторонние библиотеки. Дублей нет,
-                    # потому что StreamHandler из setup_logging захватил ссылку на
-                    # ИСХОДНЫЙ stderr раньше этой подмены и пишет только в консоль.
-                    _orig_stderr = sys.stderr
-                    sys.stderr = _TeeStream(_orig_stderr, _full_log_fh)
-                    _project_log_handler = logging.StreamHandler(_full_log_fh)
-                    _project_log_handler.setLevel(
-                        getattr(logging, getattr(config, 'LOG_LEVEL', 'INFO'), logging.INFO))
-                    _project_log_handler.setFormatter(
-                        logging.Formatter(getattr(config, 'LOG_FORMAT',
-                                                  '%(asctime)s | %(levelname)-8s | %(message)s')))
-                    logging.getLogger().addHandler(_project_log_handler)
-                    # Log launch arguments
-                    import shlex as _shlex
-                    print(f"  [ARGS] {' '.join(_shlex.quote(str(a)) for a in sys.argv)}")
-                    try:
+            if not style_path or not style_path.exists():
+                print(f"   [WARN] Style guide не найден, пайплайн пропущен")
+            else:
+                _full_log_path = project_dir / f'{project_name}_full.log'
+                _full_log_fh = open(_full_log_path, 'w', encoding='utf-8', errors='replace')
+                _orig_stdout = sys.stdout
+                sys.stdout = _TeeStream(_orig_stdout, _full_log_fh)
+                # Лог проекта обязан быть ПОЛНЫМ. Раньше сюда шёл только
+                # stdout: всё, что идёт через logging (в т.ч. причины вроде
+                # «[stock] промптер не сработал: …»), писалось в stderr и в
+                # общий agent/logs — в папке проекта их не было вовсе, и
+                # разбор чужого прогона упирался в «пришлите второй файл»
+                # (разбор жалоб 29.08).
+                #
+                # Два канала, без дублей: хендлер логгера пишет через ТОТ ЖЕ
+                # файловый объект (второй FileHandler на тот же путь спорил
+                # бы за позицию записи), а tee на stderr ловит то, что печатают
+                # мимо logging — трейсбеки и сторонние библиотеки. Дублей нет,
+                # потому что StreamHandler из setup_logging захватил ссылку на
+                # ИСХОДНЫЙ stderr раньше этой подмены и пишет только в консоль.
+                _orig_stderr = sys.stderr
+                sys.stderr = _TeeStream(_orig_stderr, _full_log_fh)
+                _project_log_handler = logging.StreamHandler(_full_log_fh)
+                _project_log_handler.setLevel(
+                    getattr(logging, getattr(config, 'LOG_LEVEL', 'INFO'), logging.INFO))
+                _project_log_handler.setFormatter(
+                    logging.Formatter(getattr(config, 'LOG_FORMAT',
+                                              '%(asctime)s | %(levelname)-8s | %(message)s')))
+                logging.getLogger().addHandler(_project_log_handler)
+                # Log launch arguments
+                import shlex as _shlex
+                print(f"  [ARGS] {' '.join(_shlex.quote(str(a)) for a in sys.argv)}")
+                try:
 
-                        # === Обычный режим: транскрипция + режиссёр ===
-                        logging.info(f"Запуск пайплайна: {audio_path.name}, язык: {language_code}")
+                    # === Обычный режим: транскрипция + режиссёр ===
+                    logging.info(f"Запуск пайплайна: {audio_path.name}, язык: {language_code}")
 
-                        # -- REF PREFLIGHT: compress refs in background while transcription runs --
-                        import threading as _threading
-                        _ref_dir_bg = project_dir / 'ref'
-                        _ref_thread = None
-                        if _ref_dir_bg.exists():
-                            _ref_thread = _threading.Thread(
-                                target=compress_refs,
-                                args=(str(_ref_dir_bg),),
-                                kwargs={'max_mb': 5.0},
-                                daemon=True,
-                                name='ref-compress',
-                            )
-                            _ref_thread.start()
-                            logging.info(f"ref_compress: background thread started for {_ref_dir_bg}")
-
-                        # Готовую транскрипцию не переделываем: повторный
-                        # запуск проекта (после сбоя стадии, доработки плана,
-                        # смены настроек) платил за неё заново, хотя файл
-                        # лежит рядом (улов 26.08).
-                        _existing_words = 0
-                        if transcription_path.exists():
-                            try:
-                                _existing = json.loads(
-                                    transcription_path.read_text(encoding='utf-8-sig'))
-                                _existing_words = len(_existing.get('words') or [])
-                            except Exception as _exc:
-                                logging.warning(
-                                    f"transcription.json не прочитан ({_exc}) — транскрибирую заново")
-                        if _existing_words:
-                            print(f"  ✓ Транскрипция уже есть ({_existing_words} слов) — пропускаю")
-                            logging.info(
-                                f"Транскрипция взята с диска: {transcription_path} ({_existing_words} слов)")
-                            transcription_result = _existing
-                        else:
-                            transcription_result = transcribe_audio(str(audio_path), str(transcription_path), language_code=language_code)
-                            logging.info(f"Транскрипция завершена: {transcription_path}")
-
-                        if transcription_result.get('_quality_critical', False):
-                            print(f"\n⛔ Транскрипция '{project_name}' аномальная!")
-                            print("   Режиссёр НЕ запущен. Проверьте transcription.json.")
-                            pipeline_ok = False
-                            continue
-
-                        # SG Adapt: адаптируем стайлгайд под текущий сюжет
-                        if getattr(args, 'adapt_sg', False) and style_path:
-                            print("  Adapting style guide to current script...")
-                            from units.styleguide_adapter import adapt_style_guide
-                            adapted = adapt_style_guide(
-                                original_sg_path=str(style_path),
-                                project_dir=str(project_dir),
-                                project_name=project_name,
-                            )
-                            style_path = Path(adapted)
-                            print(f"  Adapted SG: {style_path.name}")
-
-                        direct_project(
-                            str(transcription_path),
-                            str(style_path),
-                            str(project_dir),
-                            project_name,
-                            two_pass=getattr(args, 'two_pass', False),
-                        )
-                        logging.info(f"Режиссерский анализ завершен: {project_dir}")
-                        # Тут закончена ТОЛЬКО режиссура: план и промпты. Впереди
-                        # источники кадра, генерация и склейка. Прежнее «Пайплайн
-                        # завершён» пугало пользователей — они видели «завершён»,
-                        # готового ролика не находили и считали, что всё сломалось
-                        # (замечание пользователя 27.08).
-                        print(f"\n[OK] Режиссура завершена: {project_name} — "
-                              f"план и промпты готовы.")
-                        # Сигнал для GUI: дальше — генерация (изменения настроек применяются с места)
-                        print(f"DIRECTION_DONE: {project_dir}", flush=True)
-                        print("     Впереди: сборка или генерация кадров и "
-                              "склейка в цельный готовый ролик.")
-
-
-                        # Join ref-compress background thread before generation uses the refs
-                        if '_ref_thread' in dir() and _ref_thread and _ref_thread.is_alive():
-                            logging.info("ref_compress: waiting for background thread...")
-                            _ref_thread.join(timeout=120)
-
-                        # Пост-пайплайн генерация: silent если передан --post-action, иначе интерактивно
-                        post_action = getattr(args, 'post_action', None)
-                        prompt_mode = getattr(args, 'prompt_mode', 'single')
-                        # Передаём vislide_interval через env var (как остальные runtime-параметры)
-                        if clip_mode == 'vislide' and vislide_interval >= 2:
-                            os.environ['BEGO_VISLIDE_INTERVAL'] = str(vislide_interval)
-                        if post_action:
-                            _run_post_pipeline_silent(
-                                str(project_dir), post_action, prompt_mode,
-                                use_codex_adapt=getattr(args, 'codex_adapt', False),
-                            )
-
-                        # Сигнал для GUI: все этапы завершены, можно запускать конкат
-                        print(f"PROJECT_DONE: {project_dir}", flush=True)
-
-                        # Live Queue rescan — только для CLI-режима без явного списка.
-                        # GUI передаёт --file-list и обрабатывает очередь как серию
-                        # одиночных запусков (оркестратор begoframe подаёт по одному файлу
-                        # со своим слепком настроек) → rescan отключён: он «съедал» чужие
-                        # файлы и дестабилизировал очередь (готов был только 1 из N).
-                        if not _file_list_raw:
-                            _new_files = [f for f in get_ready_files(ready_dir)
-                                          if f.name not in _processed_names and f not in audio_files]
-                            if _new_files:
-                                # Apply order.json if exists (GUI QM reorder)
-                                _order_path = ready_dir / 'order.json'
-                                if _order_path.exists():
-                                    try:
-                                        _oj = json.loads(_order_path.read_text(encoding='utf-8-sig'))
-                                        _order_map = {name: i for i, name in enumerate(_oj)}
-                                        _new_files.sort(key=lambda f: _order_map.get(f.name, 9999))
-                                    except Exception:
-                                        pass
-                                audio_files.extend(_new_files)
-                                print(f"QUEUE_UPDATE: {len(audio_files)}", flush=True)
-                                print(f"  [QUEUE] +{len(_new_files)} new file(s) detected, total: {len(audio_files)}")
-
-                    except Exception as pipeline_err:
-                        print(f"\n[ERROR] Ошибка пайплайна для {project_name}: {pipeline_err}")
-                        logging.debug(traceback.format_exc())
-                        pipeline_ok = False
-                        errors.append({
-                            'file': project_name,
-                            'error': str(pipeline_err),
-                            'traceback': traceback.format_exc()
-                        })
-                    finally:
-                        # Порядок важен: сначала снимаем хендлер логгера, потом
-                        # возвращаем потоки и только затем закрываем файл —
-                        # иначе logging продолжил бы писать в закрытый объект.
+                    # Готовую транскрипцию не переделываем: повторный
+                    # запуск проекта (после сбоя стадии, доработки плана,
+                    # смены настроек) платил за неё заново, хотя файл
+                    # лежит рядом (улов 26.08).
+                    _existing_words = 0
+                    if transcription_path.exists():
                         try:
-                            logging.getLogger().removeHandler(_project_log_handler)
-                            _project_log_handler.close()
-                        except Exception:                      # noqa: BLE001
-                            pass
-                        sys.stdout = _orig_stdout
-                        sys.stderr = _orig_stderr
-                        _full_log_fh.close()
+                            _existing = json.loads(
+                                transcription_path.read_text(encoding='utf-8-sig'))
+                            _existing_words = len(_existing.get('words') or [])
+                        except Exception as _exc:
+                            logging.warning(
+                                f"transcription.json не прочитан ({_exc}) — транскрибирую заново")
+                    if _existing_words:
+                        print(f"  ✓ Транскрипция уже есть ({_existing_words} слов) — пропускаю")
+                        logging.info(
+                            f"Транскрипция взята с диска: {transcription_path} ({_existing_words} слов)")
+                        transcription_result = _existing
+                    else:
+                        transcription_result = transcribe_audio(str(audio_path), str(transcription_path), language_code=language_code)
+                        logging.info(f"Транскрипция завершена: {transcription_path}")
+
+                    if transcription_result.get('_quality_critical', False):
+                        print(f"\n⛔ Транскрипция '{project_name}' аномальная!")
+                        print("   Режиссёр НЕ запущен. Проверьте transcription.json.")
+                        pipeline_ok = False
+                        continue
+
+                    # SG Adapt: адаптируем стайлгайд под текущий сюжет
+                    if getattr(args, 'adapt_sg', False) and style_path:
+                        print("  Adapting style guide to current script...")
+                        from units.styleguide_adapter import adapt_style_guide
+                        adapted = adapt_style_guide(
+                            original_sg_path=str(style_path),
+                            project_dir=str(project_dir),
+                            project_name=project_name,
+                        )
+                        style_path = Path(adapted)
+                        print(f"  Adapted SG: {style_path.name}")
+
+                    direct_project(
+                        str(transcription_path),
+                        str(style_path),
+                        str(project_dir),
+                        project_name,
+                        two_pass=getattr(args, 'two_pass', False),
+                    )
+                    logging.info(f"Режиссерский анализ завершен: {project_dir}")
+                    # Тут закончена ТОЛЬКО режиссура: план и промпты. Впереди
+                    # источники кадра, генерация и склейка. Прежнее «Пайплайн
+                    # завершён» пугало пользователей — они видели «завершён»,
+                    # готового ролика не находили и считали, что всё сломалось
+                    # (замечание пользователя 27.08).
+                    print(f"\n[OK] Режиссура завершена: {project_name} — "
+                          f"план и промпты готовы.")
+                    # Сигнал для GUI: дальше — генерация (изменения настроек применяются с места)
+                    print(f"DIRECTION_DONE: {project_dir}", flush=True)
+                    print("     Впереди: сборка или генерация кадров и "
+                          "склейка в цельный готовый ролик.")
+
+
+                    # Генерация после режиссуры — маршрутом из «Конвейера» (--post-action)
+                    post_action = args.post_action
+                    prompt_mode = args.prompt_mode
+                    # Передаём vislide_interval через env var (как остальные runtime-параметры)
+                    if clip_mode == 'vislide' and vislide_interval >= 2:
+                        os.environ['BEGO_VISLIDE_INTERVAL'] = str(vislide_interval)
+                    _run_post_pipeline_silent(
+                        str(project_dir), post_action, prompt_mode,
+                        use_codex_adapt=getattr(args, 'codex_adapt', False),
+                    )
+
+                    # Сигнал для GUI: все этапы завершены, можно запускать конкат
+                    print(f"PROJECT_DONE: {project_dir}", flush=True)
+
+                except Exception as pipeline_err:
+                    print(f"\n[ERROR] Ошибка пайплайна для {project_name}: {pipeline_err}")
+                    logging.debug(traceback.format_exc())
+                    pipeline_ok = False
+                    errors.append({
+                        'file': project_name,
+                        'error': str(pipeline_err),
+                        'traceback': traceback.format_exc()
+                    })
+                finally:
+                    # Порядок важен: сначала снимаем хендлер логгера, потом
+                    # возвращаем потоки и только затем закрываем файл —
+                    # иначе logging продолжил бы писать в закрытый объект.
+                    try:
+                        logging.getLogger().removeHandler(_project_log_handler)
+                        _project_log_handler.close()
+                    except Exception:                      # noqa: BLE001
+                        pass
+                    sys.stdout = _orig_stdout
+                    sys.stderr = _orig_stderr
+                    _full_log_fh.close()
 
             if pipeline_ok:
                 success_count += 1
@@ -2577,56 +2137,20 @@ def cmd_process_queue(args):
           else "[OK] ОБРАБОТКА ОЧЕРЕДИ ЗАВЕРШЕНА!")
     print("="*60)
 
-    if run_pipeline:
-        print(f"""
+    print(f"""
 Обработано проектов: {success_count} из {len(audio_files)}
 Успешно: {success_count}
 Ошибки: {len(errors)}
 
 Папка проектов: {projects_dir}
 """)
-        if success_count > 0:
-            # Подсказка идёт от того, что прогон РЕАЛЬНО сделал. Раньше она
-            # всегда звала генерировать видео вручную в Veo3 — даже когда
-            # десять клипов только что сгенерировались сами, и человек читал
-            # «положи видеофрагменты в папку» над готовой папкой vid_img
-            # (улов 01.09.2026).
-            _media_made = bool(post_action) and str(post_action).lower() != 'skip'
-            print("СЛЕДУЮЩИЙ ШАГ:")
-            if _media_made:
-                print("   Медиа готово — осталась склейка.")
-                print("   Из интерфейса она запускается сама; вручную — "
-                      "process_fast.bat в папке проекта.")
-            else:
-                print("   Открой prompts_*.txt в папке проекта и генерируй видео в Veo3.")
-                print("   Затем положи видеофрагменты в папку проекта и запусти process_fast.bat")
-        if errors:
-            print("\nОШИБКИ (проекты, требующие повторного запуска):")
-            for err in errors:
-                proj = err.get('project') or err.get('file', '?')
-                msg  = err.get('error', '?')
-                print(f"   [{proj}] {msg}")
-            print()
-            print("КАК ПОВТОРИТЬ режиссуру без повторной транскрипции:")
-            print("   python agent/cli.py direct \\")
-            print("     --transcription projects/<PROJECT>/transcription.json \\")
-            print("     --style inbox/<STYLE>.txt \\")
-            print("     --project <PROJECT>")
+    if errors:
+        print("ОШИБКИ (проекты, требующие повторного запуска):")
+        for err in errors:
+            proj = err.get('project') or err.get('file', '?')
+            msg  = err.get('error', '?')
+            print(f"   [{proj}] {msg}")
         print()
-    else:
-        print(f"""
-Создано проектов: {success_count} из {len(audio_files)}
-Успешно: {success_count}
-Ошибки: {len(errors)}
-
-Папка проектов: {projects_dir}
-
-СЛЕДУЮЩИЕ ШАГИ:
-   Запустите полный пайплайн:
-      python cli.py process --run
-   Или для отдельного проекта:
-      python cli.py run --audio projects/PROJECT_NAME/audio.mp3 --style style_guide.txt --project PROJECT_NAME
-""")
     if errors:
         raise SystemExit(1)
 
@@ -2639,7 +2163,7 @@ def main():
     parser = argparse.ArgumentParser(
         description='Video Production Agent - Автоматизация создания видео',
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="Запускается программой BegoFrame: cli.py process --run ..."
+        epilog="Запускается программой BegoFrame: cli.py process ..."
     )
     
     subparsers = parser.add_subparsers(dest='command', help='Команды')
@@ -2647,23 +2171,17 @@ def main():
     # Команда: process (обработка очереди)
     parser_process = subparsers.add_parser('process', help='Обработка файлов из очереди')
     parser_process.add_argument('--style', default=None, metavar='FILE',
-                                help='Явный style guide для всех аудио (передаётся из GUI)')
-    parser_process.add_argument('--style-map', default=None, metavar='JSON',
-                                help='JSON-маппинг {"audio.mp3": "/path/sg.txt"} для индивидуальных style guides (из GUI)')
-    parser_process.add_argument('--file-list', default=None, metavar='JSON',
+                                help='Стайлгайд для всех файлов очереди (передаётся из GUI)')
+    parser_process.add_argument('--file-list', required=True, metavar='JSON',
                                 help='JSON-массив путей к аудиофайлам (из GUI, сохраняет порядок загрузки)')
-    parser_process.add_argument('--queue-dir', default=None, metavar='DIR',
+    parser_process.add_argument('--queue-dir', required=True, metavar='DIR',
                                 help='Папка очереди (из GUI: inbox/)')
-    parser_process.add_argument('--ref-map', default=None, metavar='JSON',
-                                help='JSON-маппинг {"audio.wav": "/path/staging/"} индивидуальных рефов (из GUI)')
-    parser_process.add_argument('--run', action='store_true',
-                                help='Запустить полный пайплайн (транскрипция + режиссура) сразу после настройки каждого проекта')
     parser_process.add_argument('--two-pass', action='store_true', default=False,
                                 help='Двухпроходный режим для режиссуры (для проектов > 15 мин)')
     parser_process.add_argument('--language', choices=config.ASSEMBLYAI_SUPPORTED_LANGUAGES,
                                 default=None, help='Язык озвучки (default: из .env ASSEMBLYAI_LANGUAGE_CODE)')
-    parser_process.add_argument('--clip-mode', choices=['video', 'slideshow', 'vislide'], default=None,
-                                help='Тип клипов: video (Veo3, 4-8с), slideshow (картинки, 2-7с), vislide (каждый N-й клип оживляется). Если не указан — спрашивает интерактивно.')
+    parser_process.add_argument('--clip-mode', choices=['video', 'slideshow', 'vislide'], required=True,
+                                help='Тип клипов: video (Veo3, 4-8с), slideshow (картинки, 2-7с), vislide (каждый N-й клип оживляется)')
     parser_process.add_argument('--vislide-interval', type=int, default=0, metavar='N',
                                 help='В режиме vislide: каждый N-й клип идёт в i2v воркер (остальные — Ken Burns). Default=3')
     parser_process.add_argument('--clip-min', type=int, default=None,
@@ -2672,7 +2190,7 @@ def main():
                                 help='Максимальная длительность клипа (сек, переопределяет .env)')
     parser_process.add_argument('--post-action',
                                 choices=POST_ACTION_CHOICES,
-                                default=None,
+                                required=True,
                                 help='Post-pipeline generation; ImageGen provider is selected with PIPELINE_IMG_GEN')
     parser_process.add_argument('--prompt-mode',
                                 choices=['single', 'perclip'],

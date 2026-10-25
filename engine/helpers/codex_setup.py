@@ -5,8 +5,7 @@ Windows-релиз Codex — это согласованный набор из �
 поэтому файлы сначала скачиваются во временные *.part и подменяются только
 когда скачались все три. При ошибке возвращаются резервные копии.
 
-    python codex_setup.py            # установить / обновить
-    python codex_setup.py --version  # только показать текущую версию
+Запускается программой из «Настроек» (установить / обновить).
 """
 from __future__ import annotations
 
@@ -148,9 +147,6 @@ def install_unix() -> bool:
 
 
 def main() -> int:
-    if "--version" in sys.argv:
-        print(current_version() or "not installed")
-        return 0
     before = current_version()
     print(f"Codex CLI ({platform.system()} {platform.machine()}): {before or 'не установлен'}", flush=True)
     system = platform.system()

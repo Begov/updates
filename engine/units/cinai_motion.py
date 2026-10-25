@@ -40,7 +40,7 @@ from prompt_extract import extract_all_prompts, find_prompts_file, remap_dense_p
 from units.source_ledger import VIDEO_SKIP_SOURCES
 
 
-VIDEO_MODES = ("t2v", "i2v", "first_last", "reference", "components")
+VIDEO_MODES = ("t2v", "i2v")
 
 
 @dataclass(frozen=True)
@@ -49,8 +49,6 @@ class CinAIVideoProfile:
     modes: Tuple[str, ...]
     min_images: int = 0
     max_images: Optional[int] = 0
-    reference_min_images: int = 3
-    reference_max_images: Optional[int] = None
     aspect_ratios: Tuple[str, ...] = ("16:9",)
     resolutions: Tuple[str, ...] = ()
     min_duration: int = 3
@@ -65,23 +63,12 @@ class CinAIVideoProfile:
 
 
 VIDEO_PROFILES: Dict[str, CinAIVideoProfile] = {
-    # Видеомодели, доступные в программе. Первые три — бесплатные (безлимитные на
-    # тарифе, pricing.plan_perks.<тариф>.type = unlimited), проверены реальной
-    # генерацией t2v и i2v 11.10.2026. Остальные добавлены 21.10.2026 по каталогу
-    # /api/entities/Model: Seedance 2.5 / 2.0 Dola — бесплатные, Cin Flash 1.1 —
-    # безлимитная на всех тарифах, Gemini Omni 1.1 Flash и Grok video — квота
-    # (Starter: 20 в месяц, дальше 25 / 60 кредитов). Настройки уходят через каталог
-    # модели (ModelCatalog.build_settings) — профиль лишь отсекает неверный запрос
-    # заранее и задаёт ряд длительностей; форматы — как в каталоге.
-    "cinai-g-video": CinAIVideoProfile(
-        slug="cinai-g-video",
-        modes=("t2v", "i2v"),
-        max_images=None,
-        aspect_ratios=("16:9", "9:16"),
-        min_duration=3,
-        max_duration=10,
-        duration_wire="seconds_suffix",
-    ),
+    # Видеомодели, доступные в программе (набор и порядок задал пользователь 25.10.2026).
+    # Тарифы — по каталогу /api/entities/Model и /api/model-perks/status: на Starter
+    # Veo 3.1 / 3.2 Fast безлимитны, Gemini Omni 1.1 Flash, Grok video и CinGen Video 1.1 —
+    # квота (20 в месяц, дальше 25 / 60 / 120 кредитов), CinGen Video 1.0 — за кредиты.
+    # Настройки уходят через каталог модели (ModelCatalog.build_settings) — профиль лишь
+    # отсекает неверный запрос заранее и задаёт ряд длительностей; форматы — как в каталоге.
     "veo-3-1-fast-v3": CinAIVideoProfile(               # Veo 3.1 Fast (v2 из каталога убран 21.10.2026)
         slug="veo-3-1-fast-v3",
         modes=("t2v", "i2v"),
@@ -94,47 +81,16 @@ VIDEO_PROFILES: Dict[str, CinAIVideoProfile] = {
         duration_wire="seconds_suffix",
         resolution_wire=True,
     ),
-    "veo-3-1-lite": CinAIVideoProfile(
-        slug="veo-3-1-lite",
+    # Veo 3.2 Fast: в каталоге 4/6/8 с, но сервер (muse-video) берёт только 5–30 с —
+    # «4s» отклоняет (проверено 25.10.2026). Остаются 6 и 8 с; в i2v длину соблюдает.
+    "veo-3-2-fast": CinAIVideoProfile(
+        slug="veo-3-2-fast",
         modes=("t2v", "i2v"),
         max_images=None,
         aspect_ratios=("16:9", "9:16"),
-        resolutions=("720p",),
-        min_duration=4,
+        min_duration=6,
         max_duration=8,
-        duration_values=(4, 6, 8),
-        duration_wire="seconds_suffix",
-        resolution_wire=True,
-    ),
-    "cinai-omni-flash-1-1": CinAIVideoProfile(          # Cin Flash 1.1
-        slug="cinai-omni-flash-1-1",
-        modes=("t2v", "i2v"),
-        max_images=None,
-        aspect_ratios=("16:9", "9:16"),
-        resolutions=("360p", "720p", "1080p", "4k"),
-        min_duration=3,
-        max_duration=10,
-        duration_wire="seconds_suffix",
-        resolution_wire=True,
-    ),
-    "seedance-2-5": CinAIVideoProfile(                  # Seedance 2.5 Dola (формат — ключ `ratio`)
-        slug="seedance-2-5",
-        modes=("t2v", "i2v"),
-        max_images=None,
-        aspect_ratios=("16:9", "9:16", "1:1", "3:4", "4:3", "21:9"),
-        min_duration=5,
-        max_duration=10,
-        duration_values=(5, 10),
-        duration_wire="seconds_suffix",
-    ),
-    "seedance-2-0-lite-new": CinAIVideoProfile(         # Seedance 2.0 Dola
-        slug="seedance-2-0-lite-new",
-        modes=("t2v", "i2v"),
-        max_images=None,
-        aspect_ratios=("16:9", "9:16", "1:1", "3:4", "4:3", "21:9"),
-        min_duration=5,
-        max_duration=10,
-        duration_values=(5, 10),
+        duration_values=(6, 8),
         duration_wire="seconds_suffix",
     ),
     "omni-1-1-flash": CinAIVideoProfile(                # Gemini Omni 1.1 Flash (квота)
@@ -158,6 +114,26 @@ VIDEO_PROFILES: Dict[str, CinAIVideoProfile] = {
         duration_values=(6, 10, 15),
         resolution_wire=True,
     ),
+    # CinGen Video 1.1 (квота): длина — целое число 5..30 с, но дольше 10 с клип
+    # стоит вдвое-втрое (склеивается из кусков по 10 с), поэтому потолок — 10 с.
+    "cingen-video-1-1": CinAIVideoProfile(
+        slug="cingen-video-1-1",
+        modes=("t2v", "i2v"),
+        max_images=None,
+        aspect_ratios=("16:9", "9:16"),
+        min_duration=5,
+        max_duration=10,
+        duration_wire="seconds_suffix",
+    ),
+    "cinai-g-video": CinAIVideoProfile(                 # CinGen Video 1.0 (кредиты)
+        slug="cinai-g-video",
+        modes=("t2v", "i2v"),
+        max_images=None,
+        aspect_ratios=("16:9", "9:16"),
+        min_duration=3,
+        max_duration=10,
+        duration_wire="seconds_suffix",
+    ),
 }
 
 
@@ -170,7 +146,7 @@ def mode_settings(mode: str) -> Dict[str, str]:
 def snap_duration(model: str, seconds: Any) -> int:
     """Длительность, которую модель действительно умеет: ближайшая допустимая
     сверху (лишнее склейка подрежет), а если просят больше максимума — максимум.
-    У Veo 3.1 Lite / Fast есть только 4, 6 и 8 с, и «5» из настроек иначе
+    У Veo 3.1 Fast есть только 4, 6 и 8 с (у 3.2 Fast — 6 и 8), и «5» из настроек иначе
     отвергалось бы до отправки."""
     profile = VIDEO_PROFILES.get((model or "").strip())
     try:
@@ -188,7 +164,7 @@ def scene_duration(catalog: Any, model: str, seconds: float) -> Optional[str]:
     что умеет модель, как у VeoNonStop, — лишний хвост подрежет склейка, а
     растягивать короткий клип замедлением хуже. Длиннее максимума — максимум.
 
-    Модели программы берём по профилю (у Veo 3.1 Lite / Fast ряд 4/6/8, его
+    Модели программы берём по профилю (у Veo 3.1 Fast ряд 4/6/8, его
     «ближайшее» по каталогу пропускало). Незнакомые — по каталогу, там подбор
     включается лишь при плавном ряде длин (крупный ряд раздувал бы кредиты)."""
     if (model or "").strip() in VIDEO_PROFILES:
@@ -330,20 +306,6 @@ def _validate_video_request(
         raise CinAIVideoUnsupportedError("t2v must not include source images")
     if mode == "i2v" and image_count != 1:
         raise CinAIVideoUnsupportedError("i2v requires exactly one source image")
-    if mode == "first_last" and image_count != 2:
-        raise CinAIVideoUnsupportedError("first_last requires exactly two ordered images")
-    if mode == "reference" and image_count < profile.reference_min_images:
-        raise CinAIVideoUnsupportedError(
-            f"reference requires at least {profile.reference_min_images} image(s)"
-        )
-    if (
-        mode == "reference"
-        and profile.reference_max_images is not None
-        and image_count > profile.reference_max_images
-    ):
-        raise CinAIVideoUnsupportedError(
-            f"reference accepts at most {profile.reference_max_images} image(s)"
-        )
 
 
 def build_video_payload(
@@ -357,10 +319,6 @@ def build_video_payload(
     audio: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """Build a standalone payload with no inherited Studio state."""
-    if mode == "components":
-        raise CinAIVideoUnsupportedError(
-            "CinAI components is intentionally disabled pending live payload capture"
-        )
     profile = get_video_profile(model)
     source_images = tuple(str(value).strip() for value in (images or ()) if str(value).strip())
     _validate_video_request(
@@ -765,7 +723,7 @@ def _load_video_prompts(
     motion_mode: Optional[str] = None,
 ) -> Dict[int, str]:
     """Промпты клипов. `motion_mode` задаётся для промптов ОЖИВЛЕНИЯ: в i2v поверх
-    них ложатся параллакс и промпт обложки — так же, как у VeoNonStop."""
+    них ложится промпт обложки — так же, как у VeoNonStop."""
     ids = [int(clip_id) for clip_id in clip_ids]
     if single_prompt and single_prompt != "default":
         result = {clip_id: single_prompt for clip_id in ids}
@@ -792,8 +750,6 @@ def _source_paths_for_clip(
     project_path: Path,
     clip_id: int,
     mode: str,
-    model: Optional[str] = None,
-    reference_dir: Optional[str] = None,
     source_paths_by_clip: Optional[Mapping[int, Sequence[str]]] = None,
 ) -> List[Path]:
     if mode == "t2v":
@@ -813,44 +769,6 @@ def _source_paths_for_clip(
             raise FileNotFoundError(f"CinAI i2v source missing for clip #{clip_id}")
         return [image]
 
-    if mode == "first_last":
-        first = _find_image(generated_dir, clip_id)
-        last = _find_image(generated_dir, clip_id + 1)
-        if not first or not last:
-            raise FileNotFoundError(
-                f"CinAI first_last requires generated/{clip_id:03d} and generated/{clip_id + 1:03d}"
-            )
-        return [first, last]
-
-    if mode == "reference":
-        directory = Path(reference_dir or project_path / "ref")
-        paths = sorted(
-            path
-            for path in directory.iterdir()
-            if path.is_file() and path.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")
-        ) if directory.is_dir() else []
-        reference_min = 3
-        reference_max: Optional[int] = None
-        if model:
-            profile = get_video_profile(model)
-            reference_min = profile.reference_min_images
-            reference_max = profile.reference_max_images
-        if len(paths) < reference_min:
-            raise FileNotFoundError(
-                f"CinAI reference mode for {model or 'unknown model'} requires "
-                f"at least {reference_min} image(s) in {directory}"
-            )
-        if reference_max is not None and len(paths) > reference_max:
-            raise CinAIVideoUnsupportedError(
-                f"CinAI reference mode for {model or 'unknown model'} accepts "
-                f"at most {reference_max} image(s), found {len(paths)} in {directory}"
-            )
-        return paths
-
-    if mode == "components":
-        raise CinAIVideoUnsupportedError(
-            "CinAI components payload is not enabled until a live source contract is captured"
-        )
     raise CinAIVideoUnsupportedError(f"Unsupported CinAI batch mode: {mode}")
 
 
@@ -1031,7 +949,6 @@ def generate_all_videos(
     duration: Optional[int] = None,
     resolution: Optional[str] = None,
     audio: Optional[bool] = None,
-    reference_dir: Optional[str] = None,
     source_paths_by_clip: Optional[Mapping[int, Sequence[str]]] = None,
     prompts_file_path: Optional[str] = None,
     client: Optional[CinAIVideoClient] = None,
@@ -1065,10 +982,6 @@ def generate_all_videos(
         requested_audio = bool(audio)
 
     profile = get_video_profile(requested_model)
-    if requested_mode == "components":
-        raise CinAIVideoUnsupportedError(
-            "CinAI components is intentionally disabled pending live payload capture"
-        )
     if requested_mode not in profile.modes:
         raise CinAIVideoUnsupportedError(
             f"Model {requested_model} does not support mode {requested_mode}"
@@ -1248,30 +1161,10 @@ def generate_all_videos(
 
     def generate_one(clip_id: int) -> Dict[str, Any]:
         clip_mode = requested_mode
-        # first_last у ПОСЛЕДНЕГО клипа (или перед дырой в нумерации) физически
-        # невозможен — нет generated/{id+1}. Мягкая деградация в аудированный
-        # i2v по собственному кадру вместо гарантированного фейла клипа.
-        if (
-            requested_mode == "first_last"
-            and not (source_paths_by_clip or {}).get(clip_id)
-            and "i2v" in profile.modes
-        ):
-            gen_dir = project_path / "generated"
-            if (
-                _find_image(gen_dir, clip_id) is not None
-                and _find_image(gen_dir, clip_id + 1) is None
-            ):
-                clip_mode = "i2v"
-                logging.info(
-                    "CinAI clip %s: no next frame for first_last - falling back to i2v",
-                    clip_id,
-                )
         source_paths = _source_paths_for_clip(
             project_path,
             clip_id,
             clip_mode,
-            model=requested_model,
-            reference_dir=reference_dir,
             source_paths_by_clip=source_paths_by_clip,
         )
         source_urls = [upload_once(path) for path in source_paths]

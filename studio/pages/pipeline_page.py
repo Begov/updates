@@ -36,7 +36,7 @@ SESSION_FILE = paths.USERDATA / "session.json"
 STAGES = [T("Очередь", "Queue"), T("Транскрипция", "Transcribe"), T("Режиссура", "Direction"),
           T("Картинки", "Images"), T("Видео", "Video"), T("Склейка", "Concat")]
 
-COL_STAR, COL_FILE, COL_STYLE, COL_PRESET, COL_LOGO, COL_COVER, COL_STATUS = range(7)
+COL_STAR, COL_FILE, COL_PRESET, COL_COVER, COL_STATUS = range(5)
 SUMMARY_TWO_COLUMNS = 560   # px: с этой ширины сводка «Запуска» идёт в две колонки
 
 
@@ -60,7 +60,7 @@ class QueueTable(Table):
     filesDropped = Signal(list)
 
     def __init__(self):
-        super().__init__(0, 7)
+        super().__init__(0, 5)
         self.setAcceptDrops(True)
         self.setDragDropMode(QAbstractItemView.DropOnly)
 
@@ -225,11 +225,11 @@ class PipelinePage(QWidget):
         card = Card(T("Очередь файлов", "File queue"), "☰", key="pipe_queue", collapsible=False,
                     tip=T("Исходники: аудио или текстовые сценарии. Обрабатываются по порядку, каждый — отдельным\n"
                           "прогоном со своими настройками. Файлы можно перетаскивать сюда мышью и добавлять во\n"
-                          "время работы. Двойной щелчок по ячейке — назначить стайлгайд, пресет, логотип или\n"
+                          "время работы. Двойной щелчок по ячейке — назначить пресет или\n"
                           "обложку этому файлу.",
                           "Sources: audio or text scripts. Processed in order, each as a separate run with its own\n"
                           "settings. Drag files here, you can add more while running. Double-click a cell to assign\n"
-                          "a style guide, preset, logo or cover to that file."))
+                          "a preset or cover to that file."))
         bar = FlowBox(spacing=6)
         bar.add(button(T("Добавить…", "Add…"), "primary", T("Добавить аудио или видео в очередь.",
                                                             "Add audio or video to the queue."),
@@ -261,8 +261,8 @@ class PipelinePage(QWidget):
         self.table = QueueTable()
         attach_hint(self.table, T("Очередь пуста.\nПеретащите сюда аудио или видео либо нажмите «Добавить…».",
                                   "The queue is empty.\nDrop audio or video here or press “Add…”."))
-        headers = ["★", T("Файл", "File"), T("Стайлгайд", "Style guide"), T("Пресет", "Preset"),
-                   T("Логотип", "Logo"), T("Обложка", "Cover"), T("Статус", "Status")]
+        headers = ["★", T("Файл", "File"), T("Пресет", "Preset"),
+                   T("Обложка", "Cover"), T("Статус", "Status")]
         self.table.setHorizontalHeaderLabels([tr(h) for h in headers])
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -272,8 +272,8 @@ class PipelinePage(QWidget):
         hh = self.table.horizontalHeader()
         hh.setSectionResizeMode(QHeaderView.Interactive)
         hh.setSectionResizeMode(COL_FILE, QHeaderView.Stretch)
-        for col, width in ((COL_STAR, 30), (COL_STYLE, 120), (COL_PRESET, 110),
-                           (COL_LOGO, 90), (COL_COVER, 90), (COL_STATUS, 70)):
+        for col, width in ((COL_STAR, 30), (COL_PRESET, 110),
+                           (COL_COVER, 90), (COL_STATUS, 70)):
             self.table.setColumnWidth(col, width)
         self.table.setMinimumHeight(150)
         self.table.cellDoubleClicked.connect(self._cell_action)
@@ -284,18 +284,11 @@ class PipelinePage(QWidget):
 
         # стайлгайд
         card.add(label(T("Стайлгайд", "Style guide"), "label",
-                           T("Документ с описанием визуального стиля и персонажей — без него режиссура не запустится.\n"
-                             "• Один на все — общий для всей очереди.\n"
-                             "• Для каждого — свой у каждого файла (столбец «Стайлгайд»).",
-                             "A document describing the visual style and characters — direction won't start without it.\n"
-                             "• One for all — shared by the whole queue.\n"
-                             "• Per file — own for each file ('Style guide' column).")))
-        # переключатель и поле файла; в узкой колонке поле уходит на свою строку во всю ширину
+                           T("Документ с описанием визуального стиля и персонажей, общий для всей очереди.\n"
+                             "Без него режиссура не запустится.",
+                             "A document describing the visual style and characters, shared by the whole queue.\n"
+                             "Direction won't start without it.")))
         sg = FlowBox(spacing=8, vspacing=8)
-        self.sg_mode = Segmented([("one_for_all", T("один на все", "one for all")),
-                                  ("individual", T("для каждого", "per file"))], self.store.get("sg_mode"))
-        self.sg_mode.valueChanged.connect(lambda v: self.store.set("sg_mode", v))
-        sg.add(self.sg_mode)
         from ..ui.widgets import PathPicker
         self.sg_path = PathPicker("file", "Text (*.txt *.md);;All (*.*)", T("файл стайлгайда", "style guide file"))
         self.sg_path.set_path(self.store.get("sg_global_path", ""))
@@ -444,11 +437,8 @@ class PipelinePage(QWidget):
         finally:
             self._rules_busy = False
         self._refresh_summary()
-        if key in ("sg_mode", "logo_mode", "watermark", "img_gen", "video_mode"):
+        if key in ("img_gen", "video_mode"):
             self._refresh_table()
-        if key == "sg_mode":
-            self.sg_mode.set_value(value)
-            self.sg_path.setVisible(value == "one_for_all")
         if key == "sg_global_path" and self.sg_path.path() != (value or ""):
             self.sg_path.set_path(value or "")
         if key == "sg_adapt":
@@ -553,8 +543,7 @@ class PipelinePage(QWidget):
             video = f"VARAG · {v['video_mode']} · {v['veo_ratio']} · ×{v['varag_video_parallel']}"
         else:
             video = f"{v['video_mode']} · {v['veo_ratio']} · ×{v['veo_parallel']}"
-        sg = (Path(v["sg_global_path"]).name if v.get("sg_global_path") else tr(T("не выбран", "not set"))) \
-            if v["sg_mode"] == "one_for_all" else tr(T("для каждого файла", "per file"))
+        sg = Path(v["sg_global_path"]).name if v.get("sg_global_path") else tr(T("не выбран", "not set"))
         extras, mix = [], source_mix(v)
         if v.get("stock_enabled"):
             extras.append(tr(T("Сток", "Stock")) + f" {mix['mix_stock_video'] + mix['mix_stock_photo']}%")
@@ -621,9 +610,7 @@ class PipelinePage(QWidget):
         cell(COL_STAR, "★" if item.snapshot else "", tr(T("Свои настройки", "Pinned settings")) if item.snapshot else "",
              theme.c("amber"), Qt.AlignCenter)
         cell(COL_FILE, item.path.name, str(item.path))
-        cell(COL_STYLE, Path(b.style).name if b.style else "—", b.style)
         cell(COL_PRESET, b.preset or tr(T("(текущие)", "(current)")))
-        cell(COL_LOGO, Path(b.logo).name if b.logo else "—", b.logo)
         cell(COL_COVER, Path(b.cover).name if b.cover else "—", b.cover)
         icon = {"running": "⏳", "done": "✅", "failed": "❌", "cancelled": "⛔"}.get(item.status, "")
         cell(COL_STATUS, icon, item.status, align=Qt.AlignCenter)
@@ -633,10 +620,6 @@ class PipelinePage(QWidget):
         self.table.setRowCount(len(self.queue))
         for row, item in enumerate(self.queue):
             self._item_row(item, row)
-        # столбцы «Стайлгайд» и «Логотип» нужны, только когда они задаются для каждого файла
-        v = self.store.values
-        self.table.setColumnHidden(COL_STYLE, v.get("sg_mode") != "individual")
-        self.table.setColumnHidden(COL_LOGO, not (v.get("watermark") == "logo" and v.get("logo_mode") == "individual"))
         for row in selected:
             if row < len(self.queue):
                 self.table.selectRow(row)
@@ -722,13 +705,9 @@ class PipelinePage(QWidget):
         b = item.binding
         if col == COL_STAR:
             item.snapshot = None if item.snapshot else self.store.snapshot()
-        elif col == COL_STYLE:
-            b.style = self._choose(T("Стайлгайд", "Style guide"), "Text (*.txt *.md);;All (*.*)") or b.style
         elif col == COL_PRESET:
             self._preset_menu(row)
             return
-        elif col == COL_LOGO:
-            b.logo = self._choose(T("Логотип", "Logo"), "Images (*.png *.jpg *.jpeg *.webp)") or b.logo
         elif col == COL_COVER:
             b.cover = self._choose(T("Обложка", "Cover"), "Images (*.png *.jpg *.jpeg *.webp)") or b.cover
         self._refresh_table()
@@ -755,9 +734,7 @@ class PipelinePage(QWidget):
         if item.snapshot:
             menu.addAction(tr(T("Снять ★", "Unpin ★")), lambda: self._pin(row, False))
         menu.addSeparator()
-        menu.addAction(tr(T("Стайлгайд…", "Style guide…")), lambda: self._cell_action(row, COL_STYLE))
         menu.addAction(tr(T("Пресет…", "Preset…")), lambda: self._preset_menu(row))
-        menu.addAction(tr(T("Логотип…", "Logo…")), lambda: self._cell_action(row, COL_LOGO))
         menu.addAction(tr(T("Обложка…", "Cover…")), lambda: self._cell_action(row, COL_COVER))
         adapt = menu.addMenu(tr(T("Адаптация стайлгайда", "Style guide adaptation")))
         for value, text in ((None, T("как общая галка", "same as global")), (True, T("включить", "on")),
@@ -767,8 +744,6 @@ class PipelinePage(QWidget):
             act.setChecked(b.adapt is value)
         menu.addSeparator()
         clear = menu.addMenu(tr(T("Очистить", "Clear")))
-        clear.addAction(tr(T("стайлгайд", "style guide")), lambda: (setattr(b, "style", ""), self._refresh_table()))
-        clear.addAction(tr(T("логотип", "logo")), lambda: (setattr(b, "logo", ""), self._refresh_table()))
         clear.addAction(tr(T("обложку", "cover")), lambda: (setattr(b, "cover", ""), self._refresh_table()))
         menu.addAction(tr(T("Показать файл", "Show file")), lambda: procs.open_path(item.path.parent))
         menu.exec(self.table.viewport().mapToGlobal(pos))
@@ -813,7 +788,7 @@ class PipelinePage(QWidget):
     def reset_defaults(self) -> None:
         engine_link.reload_params()
         fresh = defaults()
-        for key in ("sg_global_path", "single_prompt_path", "logo_path"):
+        for key in ("sg_global_path", "single_prompt_path"):
             fresh.pop(key, None)
         self._bulk_update(fresh)
         self.builder.refresh()
@@ -840,20 +815,12 @@ class PipelinePage(QWidget):
             QMessageBox.warning(self, tr(T("Очередь пуста", "Queue is empty")),
                                 tr(T("Добавьте исходные файлы в очередь.", "Add source files to the queue.")))
             return False
-        if v["sg_mode"] == "one_for_all":
-            if not (v.get("sg_global_path") and Path(v["sg_global_path"]).is_file()):
-                QMessageBox.warning(self, tr(T("Нужен стайлгайд", "Style guide required")),
-                                    tr(T("Стайлгайд не выбран. Без него режиссура не запустится и проект создастся пустым.",
-                                         "No style guide selected. Direction cannot start without it and the project "
-                                         "would be empty.")))
-                return False
-        else:
-            missing = [it.path.name for it in pending if not (it.binding.style and Path(it.binding.style).is_file())]
-            if missing:
-                QMessageBox.warning(self, tr(T("Нужен стайлгайд", "Style guide required")),
-                                    tr(T("Назначьте стайлгайд каждому файлу:\n\n", "Assign a style guide to every file:\n\n"))
-                                    + "\n".join(f"• {n}" for n in missing[:12]))
-                return False
+        if not (v.get("sg_global_path") and Path(v["sg_global_path"]).is_file()):
+            QMessageBox.warning(self, tr(T("Нужен стайлгайд", "Style guide required")),
+                                tr(T("Стайлгайд не выбран. Без него режиссура не запустится и проект создастся пустым.",
+                                     "No style guide selected. Direction cannot start without it and the project "
+                                     "would be empty.")))
+            return False
         return True
 
     def start(self) -> None:
@@ -891,8 +858,7 @@ class PipelinePage(QWidget):
                 tag = tr(T(f"пресет {item.binding.preset}", f"preset {item.binding.preset}"))
             else:
                 snap, tag, live = self.store.snapshot(), tr(T("форма", "form")), True
-            # привязки стайлгайда берутся актуальные, а не из старого снимка
-            snap["sg_mode"] = self.store.get("sg_mode")
+            # стайлгайд берётся актуальный, а не из старого снимка
             snap["sg_global_path"] = self.store.get("sg_global_path")
             return item.path, snap, copy.deepcopy(item.binding), tag, live
         return None

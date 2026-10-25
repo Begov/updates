@@ -180,10 +180,9 @@ def main() -> int:
             from units.veo_stills import generate_all_images
             ups = {"2k": "UPSAMPLE_IMAGE_RESOLUTION_2K", "4k": "UPSAMPLE_IMAGE_RESOLUTION_4K"}.get(
                 str(a.get("upscale", "off")).lower())
-            result = generate_all_images(project, mode=a.get("mode", "banana"), ref_dir=a.get("ref_dir") or None,
+            result = generate_all_images(project, mode=a.get("mode", "banana"),
                                          aspect_ratio=a.get("aspect"), max_parallel=int(a.get("parallel", 4)),
-                                         active_keys=_veo_active(a.get("keys", "1")), upscale_resolution=ups,
-                                         preflight=not a.get("skip_preflight", False))
+                                         active_keys=_veo_active(a.get("keys", "1")), upscale_resolution=ups)
         else:
             from units.cinai_stills import generate_all_images
             result = generate_all_images(project, model=a.get("model"), aspect_ratio=a.get("aspect"),
@@ -205,13 +204,6 @@ def main() -> int:
         quarantine_broken(project)                       # обрезанные прошлыми запусками — сделать заново
         # общий промпт — файл, выбранный в «Конвейере» сейчас, а не копия первого запуска
         copy_single_prompt(project, a.get("single_prompt_file", ""))
-        # список параллакса — по текущим настройкам (как в конвейере), а не прошлого прогона
-        if getattr(config, "VEONONSTOP_I2V_PARALLAX", False):
-            try:
-                from units import parallax_schedule
-                parallax_schedule.build(str(project))
-            except Exception as exc:  # noqa: BLE001
-                print(f"  [Параллакс] список не посчитан: {exc}")
         # вислайд: оживляются только свои клипы, остальные идут слайдами (у t2v картинок нет)
         vislide = (project_animated_ids(project, int(a.get("vislide_interval", 0) or 0))
                    if a.get("mode", "i2v") != "t2v" else None)
@@ -223,15 +215,18 @@ def main() -> int:
                 return 0
         prompts_file = a.get("prompts_file") or None
         if not prompts_file and a.get("codex_adapt") and a.get("mode", "i2v") == "i2v":
-            # «Адаптировать промпты под видео (GPT)»: готовая адаптация проекта, иначе новая.
+            # «Адаптировать промпты под видео (GPT)»: готовая адаптация проекта, если она сделана по
+            # нынешнему стайлгайду движения, иначе новая.
             # Выключено — промпты сцен как есть, даже если адаптация от прошлых запусков лежит.
+            from units.codex_motion_adapter import adapt_prompts_for_veo, style_unchanged
             adapted = sorted(project.glob("*_veo_adapt_*.txt"), key=lambda f: f.stat().st_mtime)
-            if adapted:
+            if adapted and style_unchanged(project, adapted[-1]):
                 prompts_file = str(adapted[-1])
                 print(f"  Using veo_adapt prompts: {adapted[-1].name}")
             else:
+                if adapted:
+                    print("  [codex-adapt] motion style guide changed — adapting again")
                 try:
-                    from units.codex_motion_adapter import adapt_prompts_for_veo
                     prompts_file = adapt_prompts_for_veo(str(project)) or None
                     print(f"  [codex-adapt] {'done: ' + Path(prompts_file).name if prompts_file else 'empty — original prompts'}")
                 except Exception as exc:  # noqa: BLE001

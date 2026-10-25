@@ -72,13 +72,13 @@ def video_mode_of(v: dict) -> str | None:
 
 # ------------------------------------------------------- общие решения
 def style_guide_for(v: dict, project: Path) -> str:
-    """Стайлгайд режиссуры: «один на все» из «Конвейера», иначе копия, с которой создан проект.
+    """Стайлгайд режиссуры: выбранный в «Конвейере», иначе копия, с которой создан проект.
 
     Копию кладёт конвейер при создании проекта (`<проект>_style_<время>.txt`). Другие .txt
     проекта (промпты, журналы, single_prompt.txt) стайлгайдом не считаются. '' — его нет.
     """
     path = str(v.get("sg_global_path") or "")
-    if v.get("sg_mode") == "one_for_all" and path and Path(path).is_file():
+    if path and Path(path).is_file():
         return path
     copies = sorted((f for f in project.glob("*_style_*.txt") if f.is_file()), key=lambda f: f.stat().st_mtime)
     return str(copies[-1]) if copies else ""
@@ -143,10 +143,9 @@ def imagegen_job(v: dict, project: Path) -> tuple[dict, dict] | None:
     else:                                               # VeoNonStop, Vertex, CheapVibeCode, VARAG — один маршрут движка
         mode = "banana"                                 # у VeoNonStop только Banana
         conf["VEONONSTOP_BANANA_MODEL"] = v["veo_banana_model"]
-        args = {"engine": "veononstop", "project_dir": str(project), "mode": mode, "ref_dir": "",
+        args = {"engine": "veononstop", "project_dir": str(project), "mode": mode,
                 "aspect": v["veo_ratio"], "parallel": image_workers(v), "keys": str(v["veo_imggen_key"]),
-                "upscale": "off" if is_routed_image(v) else v["image_upscale"],
-                "skip_preflight": bool(v["skip_preflight"])}
+                "upscale": "off" if is_routed_image(v) else v["image_upscale"]}
     return args, conf
 
 
@@ -173,7 +172,7 @@ def _cinai_parallel(v: dict) -> int:
 
 def concat_cmd(v: dict, project: Path, python: str | None = None) -> list[str]:
     """Команда склейки проекта с настройками «Конвейера»."""
-    section = concat_section(v, str(v.get("logo_path") or ""))
+    section = concat_section(v)
     return concat_command(project, section, python or paths.python_exe())
 
 

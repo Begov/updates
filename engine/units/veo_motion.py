@@ -4,7 +4,6 @@ VeoNonStop veo_video — batch-генерация видео (этап 3.5 па�
 Режимы:
   i2v        — image-to-video: оживление картинок из generated/
   t2v        — text-to-video: видео прямо из промптов (без картинок)
-  components — multi-image-to-video: видео из промптов + референсы из ref/
 
 Результат: vid_img/{id:03d}.mp4  (далее video_concat ретаймит по montage_plan)
 """
@@ -50,7 +49,7 @@ if _modules_dir not in sys.path:
 
 from tqdm import tqdm
 import colorama
-from ref_remixer import remix_ref, remix_i2v
+from ref_remixer import remix_i2v
 from motion_claims import acquire_clip_claim, clip_media_exists, clip_media_path
 from colorama import Fore, Style
 
@@ -156,8 +155,6 @@ from veo_client import (
     VeoNonStopGenerationError,
     VeoNonStopRateLimitError,
     VeoNonStopHungError,
-    IMAGE_EXTENSIONS,
-    _load_ref_images,
 )
 
 
@@ -326,10 +323,8 @@ def _submit_and_download(
     prompt: str,
     mode: str,
     image_path: Optional[str],
-    ref_dir: Optional[str],
     output_path: Path,
     aspect_ratio: Optional[str],
-    end_image_path: Optional[str] = None,
     submit_sem=None,
     key_label: str = 'Key1',
     phase_label: str = 'phase1',
@@ -424,26 +419,6 @@ def _submit_and_download(
                 )
             elif mode == 't2v':
                 task_id = client.submit_text_to_video(
-                    prompt=prompt,
-                    aspect_ratio=aspect_ratio,
-                    duration=_clip_duration,
-                )
-            elif mode == 'components':
-                if not ref_dir:
-                    raise ValueError("ref_dir required for components mode")
-                task_id = client.submit_multi_image_to_video_from_ref_dir(
-                    ref_dir=ref_dir,
-                    prompt=prompt,
-                    aspect_ratio=aspect_ratio,
-                )
-            elif mode == 'batch_frame':
-                if not image_path or not Path(image_path).exists():
-                    raise FileNotFoundError(f"Start image not found: {image_path}")
-                # end_image fallback: если конца нет — используем start (zoom/motion effect)
-                end_path = end_image_path if (end_image_path and Path(end_image_path).exists()) else image_path
-                task_id = client.submit_batch_frame(
-                    start_image_path=image_path,
-                    end_image_path=end_path,
                     prompt=prompt,
                     aspect_ratio=aspect_ratio,
                     duration=_clip_duration,
@@ -697,14 +672,12 @@ def _run_phase(
     prompt: str,
     mode: str,
     image_path: Optional[str],
-    ref_dir: Optional[str],
     output_path: Path,
     aspect_ratio: Optional[str],
     max_retries: int,
     phase_label: str,
     worker_id: int = 0,
     clip_start_time: str = '',
-    end_image_path: Optional[str] = None,
     submit_sem=None,
     key_label: str = 'Key1',
     clients_cfg_list=None,
@@ -756,8 +729,7 @@ def _run_phase(
         try:
             start = time.time()
             task_id, t_upload, t_gen, t_dl, _media_gen_id, _media_url = _submit_and_download(
-                client, clip_id, prompt, mode, image_path, ref_dir, output_path, aspect_ratio,
-                end_image_path=end_image_path,
+                client, clip_id, prompt, mode, image_path, output_path, aspect_ratio,
                 submit_sem=submit_sem,
                 key_label=key_label,
                 phase_label=phase_label,
@@ -1308,13 +1280,11 @@ def _process_single_clip(
     prompt: str,
     mode: str,
     image_path: Optional[str],
-    ref_dir: Optional[str],
     output_dir: Path,
     aspect_ratio: Optional[str] = None,
     max_retries: int = None,
     worker_id_fn=None,
     single_prompt_mode: bool = False,
-    end_image_path: Optional[str] = None,
     submit_sem=None,
     clients_cfg_list=None,  # if provided: worker-assignment — client/sem/stagger by worker_id
     ok_run: Optional[dict] = None,  # shared thread-safe stats for running avg: {'n':0,'total':0.0,'lock':Lock}
@@ -1489,10 +1459,9 @@ def _process_single_clip(
     # ── Фаза 1: оригинальный промпт ──────────────────────────────────
     try:
         phase1 = _run_phase(
-            client, clip_id, prompt, mode, image_path, ref_dir,
+            client, clip_id, prompt, mode, image_path,
             output_path, aspect_ratio, max_retries, 'phase1',
             worker_id=worker_id, clip_start_time=clip_start_time,
-            end_image_path=end_image_path,
             submit_sem=submit_sem,
             key_label=_key_label,
             clients_cfg_list=clients_cfg_list,
@@ -1620,10 +1589,9 @@ def _process_single_clip(
         if _regen_path and _regen_path.exists():
             try:
                 _ph = _run_phase(
-                    client, clip_id, prompt, mode, str(_regen_path), ref_dir,
+                    client, clip_id, prompt, mode, str(_regen_path),
                     output_path, aspect_ratio, max_retries, 'ip_regen',
                     worker_id=worker_id, clip_start_time=clip_start_time,
-                    end_image_path=end_image_path,
                     submit_sem=submit_sem, key_label=_key_label,
                     clients_cfg_list=clients_cfg_list,
                     _selected_cfg=_selected_cfg if clients_cfg_list else None,
@@ -1661,10 +1629,9 @@ def _process_single_clip(
 
         try:
             _ph = _run_phase(
-                client, clip_id, prompt, mode, _use_img, ref_dir,
+                client, clip_id, prompt, mode, _use_img,
                 output_path, aspect_ratio, max_retries, 'ip_remix',
                 worker_id=worker_id, clip_start_time=clip_start_time,
-                end_image_path=end_image_path,
                 submit_sem=submit_sem, key_label=_key_label,
                 clients_cfg_list=clients_cfg_list,
                 _selected_cfg=_selected_cfg if clients_cfg_list else None,
@@ -1873,7 +1840,7 @@ def _process_single_clip(
                 })
             return result
 
-        # i2v / components: копируем оригинальную картинку
+        # i2v: копируем оригинальную картинку
         ext = Path(image_path).suffix
         dest = output_dir / f"{clip_id:03d}{ext}"
         try:
@@ -1899,17 +1866,14 @@ def _process_single_clip(
         return result
 
     def _phase2_attempt(use_prompt: str, use_image: Optional[str], label: str,
-                        override_ref_dir: Optional[str] = None,
                         override_mode: Optional[str] = None) -> dict:
-        effective_rd = override_ref_dir if override_ref_dir is not None else ref_dir
         # override_mode нужен t2v-фелбеку: там мы сами делаем картинку через
         # banana и дальше идём уже как i2v, оживляя её.
         effective_mode = override_mode or mode
         return _run_phase(
-            client, clip_id, use_prompt, effective_mode, use_image, effective_rd,
+            client, clip_id, use_prompt, effective_mode, use_image,
             output_path, aspect_ratio, max_retries, label,
             worker_id=worker_id, clip_start_time=clip_start_time,
-            end_image_path=end_image_path,
             submit_sem=submit_sem,
             key_label=_key_label,
             clients_cfg_list=clients_cfg_list,
@@ -1927,50 +1891,6 @@ def _process_single_clip(
             f"({phase1.get('censorship_streak')} consecutive responses) - static fallback"
         )
         return _static_fallback()
-
-    def _binary_search_blocked_refs(ref_files: list) -> list:
-        """
-        Бинарный поиск блокирующих рефов через VeoNonStop.
-        Возвращает список Path-объектов заблокированных рефов.
-        Каждый тест — реальный VeoNonStop-вызов (последний резерв после 5 реврайтов).
-        """
-        import tempfile
-        import shutil as _shutil
-        if not ref_files:
-            return []
-        if len(ref_files) == 1:
-            tmp = tempfile.mkdtemp(prefix=f'veo_bs_{clip_id}_')
-            try:
-                _shutil.copy2(str(ref_files[0]), tmp)
-                _ph = _phase2_attempt(prompt, None, f'bsearch_{ref_files[0].stem}',
-                                      override_ref_dir=tmp)
-                _accumulate(_ph)
-                return [ref_files[0]] if _ph.get('censored') else []
-            except ShutdownRequested:
-                raise
-            except Exception as _e:
-                logging.warning(f"Clip #{clip_id}: bsearch test failed for {ref_files[0].name}: {_e}")
-                return []
-            finally:
-                _shutil.rmtree(tmp, ignore_errors=True)
-        mid = len(ref_files) // 2
-        bad: list = []
-        for half, lbl in ((ref_files[:mid], 'L'), (ref_files[mid:], 'R')):
-            tmp = tempfile.mkdtemp(prefix=f'veo_bs_{clip_id}_')
-            try:
-                for f in half:
-                    _shutil.copy2(str(f), tmp)
-                _ph = _phase2_attempt(prompt, None, f'bsearch_{lbl}', override_ref_dir=tmp)
-                _accumulate(_ph)
-                if _ph.get('censored'):
-                    bad.extend(_binary_search_blocked_refs(half))
-            except ShutdownRequested:
-                raise
-            except Exception as _e:
-                logging.warning(f"Clip #{clip_id}: bsearch half {lbl} failed: {_e}")
-            finally:
-                _shutil.rmtree(tmp, ignore_errors=True)
-        return bad
 
     # ── FAST_CENSOR: ultrafast → сразу static fallback ──
     _fast_censor = config.VEONONSTOP_FAST_CENSOR
@@ -2091,50 +2011,6 @@ def _process_single_clip(
             if _ph['ok']:
                 return _ok_return(_ph, ' (minimalistic)')
 
-        # Components mode: бинарный поиск блокирующего рефа вместо ремиксов
-        if mode == 'components' and ref_dir:
-            print(f"  {_RED}[COMPONENTS BSEARCH]{_RESET} #{clip_id} {tag}: rewrites exhausted — searching for blocked ref...")
-            logging.info(f"Clip #{clip_id} {tag}: components — binary searching for blocked refs in {ref_dir}")
-            ref_path = Path(ref_dir)
-            _ref_files = sorted(
-                [f for f in ref_path.iterdir()
-                 if f.is_file() and f.suffix.lower() in IMAGE_EXTENSIONS],
-                key=lambda p: p.name.lower()
-            )
-            try:
-                _bad_refs = _binary_search_blocked_refs(_ref_files)
-            except ShutdownRequested:
-                result['status'] = 'error'
-                result['error'] = 'shutdown requested'
-                result['duration_sec'] = round(time.time() - clip_start_ts, 1)
-                return result
-            if _bad_refs:
-                _bad_names = [f.name for f in _bad_refs]
-                print(f"  {_RED}[BSEARCH]{_RESET} #{clip_id} {tag}: blocking refs: {_bad_names} — remixing in-place...")
-                logging.warning(f"Clip #{clip_id} {tag}: blocking refs found: {_bad_names}")
-                for _bad_f in _bad_refs:
-                    try:
-                        remix_ref(str(_bad_f), str(_bad_f))
-                        logging.info(f"Clip #{clip_id}: remixed {_bad_f.name} in-place")
-                    except Exception as _rem_err:
-                        logging.error(f"Clip #{clip_id}: remix failed for {_bad_f.name}: {_rem_err}")
-                        print(f"  {_RED}[BSEARCH]{_RESET} #{clip_id}: remix failed for {_bad_f.name}: {_rem_err}")
-                print(f"  {_YELLOW}[COMPONENTS RETRY]{_RESET} #{clip_id} {tag}: retrying with remixed refs...")
-                logging.info(f"Clip #{clip_id} {tag}: retrying components after ref remix")
-                try:
-                    _ph = _phase2_attempt(prompt, None, 'phase2_comp_postremix')
-                except ShutdownRequested:
-                    result['status'] = 'error'
-                    result['error'] = 'shutdown requested'
-                    result['duration_sec'] = round(time.time() - clip_start_ts, 1)
-                    return result
-                _accumulate(_ph)
-                if _ph['ok']:
-                    return _ok_return(_ph, ' (components ref remix)')
-            else:
-                print(f"  {_YELLOW}[BSEARCH]{_RESET} #{clip_id} {tag}: no blocking refs isolated — cannot recover")
-                logging.warning(f"Clip #{clip_id} {tag}: binary search found no blocking refs")
-
         # Шаг 6: static fallback — цепочка исчерпана
         return _static_fallback()
 
@@ -2154,7 +2030,7 @@ def apply_key_limits(clients_cfg: List[Dict[str, Any]],
     `_max_parallel_by_key` и `_inflight_by_key` описывают АККАУНТ, а не вызов:
     слоты у ключа общие, и учёт задач в полёте должен быть один. Пока эта
     установка жила внутри `generate_all_videos`, второй одновременный вызов
-    (например, параллакс рядом со стадией i2v) обнулял учёт первого, и оба
+    (например, обложка рядом со стадией i2v) обнулял учёт первого, и оба
     начинали считать слоты свободными — отсюда slots_full и лишние 429.
     """
     global _max_parallel_global, _max_parallel_by_key, _inflight_by_key
@@ -2177,9 +2053,9 @@ def build_clients(active_keys: List[int], *, no_cancel: bool = False) -> List[Di
     """Клиенты VeoNonStop по слотам ключей: чистка зомби, лимиты, семафоры.
 
     Вынесено из `generate_all_videos` БЕЗ изменений логики, чтобы тем же
-    набором мог пользоваться не только сам генератор, но и другой поставщик
-    задач — наблюдатель параллакса. Иначе ему пришлось бы поднимать своих
-    клиентов и считать слоты отдельно, а слоты у ключа общие.
+    набором мог пользоваться не только сам генератор, но и общая очередь
+    прогона (cli). Иначе пришлось бы поднимать вторых клиентов и считать
+    слоты отдельно, а слоты у ключа общие.
 
     Возвращает список словарей `{client, mp, sem, sem_slots, label}`.
     """
@@ -2288,14 +2164,11 @@ def generate_all_videos(
     clip_ids: Optional[List[int]] = None,
     single_prompt: Optional[str] = None,
     aspect_ratio: Optional[str] = None,
-    ref_dir: Optional[str] = None,
-    silent: bool = False,
     no_cancel: bool = False,
     active_keys: Optional[List[int]] = None,
     upscale_video: Optional[bool] = None,
     prompts_file_path: Optional[str] = None,
     allow_external_image_clip_ids: Optional[List[int]] = None,
-    parallax_only: bool = False,
     queue=None,
 ) -> Dict[str, Any]:
     """
@@ -2303,25 +2176,22 @@ def generate_all_videos(
 
     Args:
         project_dir:    Путь к папке проекта
-        mode:           'i2v' | 't2v' | 'components' | 'batch_frame'
+        mode:           'i2v' | 't2v'
         max_parallel:   Макс. параллельных задач (из config если None)
         clip_ids:       Список ID клипов (если None — все из montage_plan)
         single_prompt:  Один промпт на все клипы (если None — per-clip из prompts.txt)
         aspect_ratio:   Соотношение сторон
-        ref_dir:        Папка с референсами (для components). Если None — PROJECT/ref/
-        silent:         Авто-режим (без интерактивных вопросов):
-                        до 5 авто-циклов ретрая упавших клипов
         active_keys:    Список 1-based индексов ключей [1], [1,2], [1,2,3,4] и т.д.
         allow_external_image_clip_ids:
-                        External photo clips allowed through I2V. Used only by
-                        Auto Visual Story parallax; video footage stays skipped.
-        parallax_only:  Use the selected parallax prompt directly, without
-                        requiring a per-clip prompts file.
+                        External photo clips allowed through I2V (the cover);
+                        video footage stays skipped.
         queue:          Общая очередь прогона (`units.motion_queue.VideoQueue`).
                         Передана — задачи идут в неё, свой пул не создаётся:
                         рабочие наняты один раз, слоты ключа считаются в одном
-                        месте, и параллакс кладёт задачи туда же. Не передана —
+                        месте. Не передана —
                         поведение прежнее, со своим пулом на вызов.
+
+    Упавшие клипы повторяются до VEONONSTOP_MAX_SILENT_CYCLES циклов.
 
     Returns:
         Сводка генерации
@@ -2341,12 +2211,6 @@ def generate_all_videos(
     if upscale_video is None:
         upscale_video = config.VEONONSTOP_VIDEO_UPSCALE
 
-    _KEY_DEFS = [
-        (config.VEONONSTOP_API_KEY,   config.VEONONSTOP_MAX_PARALLEL,   config.VEONONSTOP_KEY1_NAME or 'Key1', config.VEONONSTOP_API_BASE),
-        (config.VEONONSTOP_API_KEY_2, config.VEONONSTOP_MAX_PARALLEL_2, config.VEONONSTOP_KEY2_NAME or 'Key2', config.VEONONSTOP_API_BASE_2),
-        (config.VEONONSTOP_API_KEY_3, config.VEONONSTOP_MAX_PARALLEL_3, config.VEONONSTOP_KEY3_NAME or 'Key3', config.VEONONSTOP_API_BASE_3),
-        (config.VEONONSTOP_API_KEY_4, config.VEONONSTOP_MAX_PARALLEL_4, config.VEONONSTOP_KEY4_NAME or 'Key4', config.VEONONSTOP_API_BASE_4),
-    ]
     _active_keys = active_keys if active_keys else [1]
 
     # Подавить DEBUG-спам от urllib3/requests
@@ -2407,8 +2271,7 @@ def generate_all_videos(
         if _dur > 0:
             _scene_seconds[int(_c['id'])] = _dur
 
-    # External image sources normally stay in concat. Auto Visual Story may
-    # deliberately send selected EPF/stock photos through I2V parallax.
+    # External image sources normally stay in concat; only the cover goes to I2V.
     from units.source_ledger import (
         ANIMATABLE_STILL_SOURCES,
         VIDEO_SKIP_SOURCES,
@@ -2419,7 +2282,7 @@ def generate_all_videos(
         if str(clip_id).strip().isdigit()
     }
     # Обложка разрешает себя САМА. Список `allow_external_image_clip_ids`
-    # передаёт только наблюдатель параллакса, а из пайплайна стадия зовётся в
+    # передаёт только её отдельный проход, а из пайплайна стадия зовётся в
     # восьми местах без него — и обложка отсекалась как обычный внешний
     # источник (поймано живым прогоном 02.09.2026: «Skipping 1 external
     # sources», 13 → 12, до вео она не дошла).
@@ -2472,53 +2335,7 @@ def generate_all_videos(
     else:
         logging.warning("Image regen prompts file not found; IP banana regen will be skipped")
 
-    if parallax_only:
-        if mode != 'i2v':
-            raise ValueError("parallax_only is only valid for i2v")
-        if not getattr(config, 'VEONONSTOP_I2V_PARALLAX', False):
-            raise ValueError("parallax_only requires VEONONSTOP_I2V_PARALLAX")
-        from units.parallax_core import (parallax_method_for_clip,
-                                      parallax_method_name,
-                                      selected_parallax_prompt)
-        _method = getattr(config, 'VEONONSTOP_I2V_PARALLAX_METHOD', 1)
-        # При «вперемешку» шаблон свой у каждого клипа, при обычном выборе — общий.
-        _per_clip = {cid: parallax_method_for_clip(cid, _method)
-                     for cid in all_clip_ids}
-        _cache: dict[int, str] = {}
-        prompts_map = {}
-        for cid, method in _per_clip.items():
-            if method not in _cache:
-                _template = selected_parallax_prompt(method)
-                if _template is None:
-                    # Без шаблонов этот режим существовать не может: другого
-                    # промпта у параллакс-прохода нет. Ошибку ловит вызывающий
-                    # (`auto_visual_parallax`) — кадры останутся картинками и
-                    # получат зум в склейке, прогон не падает.
-                    raise RuntimeError(
-                        "Шаблоны параллакса не найдены — положи файл "
-                        "agent/prompts/parallax_prompts.txt (или "
-                        "«паралакс промпты.txt» в корень программы)")
-                _cache[method] = _template
-            prompts_map[cid] = _cache[method]
-        _by_template = {}
-        for cid, method in sorted(_per_clip.items()):
-            _by_template.setdefault(method, []).append(cid)
-        _spread = "; ".join(
-            f"{m} ({parallax_method_name(m)}): {ids}"
-            for m, ids in sorted(_by_template.items())
-        )
-        print(f"  [Параллакс] режим {_method} ({parallax_method_name(_method)}) → "
-              f"{len(prompts_map)} фото-клип(ов) — {_spread}")
-        # В ФАЙЛ лога тоже: раньше эта ветка писала только в консоль, и по
-        # `veo_*.log` выходило, будто параллакс не применялся вовсе — разбор
-        # прогона 27.08 из-за этого пошёл по ложному следу.
-        logging.info(
-            "I2V parallax (Auto Visual Story): режим %s (%s), клипов %s — %s",
-            _method, parallax_method_name(_method), len(prompts_map), _spread,
-        )
-        for method in sorted(_cache):
-            logging.info("I2V parallax prompt %s: %s", method, _cache[method][:250])
-    elif single_prompt:
+    if single_prompt:
         if single_prompt == 'default':
             # Взять первый промпт из prompts.txt для всех клипов
             prompts_file = prompts_file_path or find_prompts_file(str(project_path))
@@ -2569,7 +2386,7 @@ def generate_all_videos(
         raise ValueError("No prompts available for generation")
 
     from units.i2v_overrides import apply_i2v_prompt_overrides
-    apply_i2v_prompt_overrides(project_path, prompts_map, mode, parallax_only=parallax_only)
+    apply_i2v_prompt_overrides(project_path, prompts_map, mode)
 
     # ------------------------------------------------------------------
     # 3. Подготовка путей
@@ -2578,7 +2395,6 @@ def generate_all_videos(
     output_dir.mkdir(exist_ok=True)
 
     generated_dir = project_path / 'generated'
-    effective_ref_dir = ref_dir or str(project_path / 'ref')
 
     # Пропуск уже готовых
     def _get_video_height(path: str) -> int:
@@ -2628,7 +2444,7 @@ def generate_all_videos(
         print("  All videos already exist. Nothing to generate.")
         return {'generated': len(skipped), 'failed': 0, 'results': []}
 
-    # Проверка generated/ для i2v и batch_frame
+    # Проверка generated/ для i2v
     def _find_image(cid: int) -> Optional[str]:
         for ext in ('.png', '.jpg', '.jpeg', '.webp'):
             p = generated_dir / f"{cid:03d}{ext}"
@@ -2636,218 +2452,13 @@ def generate_all_videos(
                 return str(p)
         return None
 
-    if mode in ('i2v', 'batch_frame'):
+    if mode == 'i2v':
         missing_images = [cid for cid in pending_ids if not _find_image(cid)]
         if missing_images:
             print(f"\n  {_RED}WARNING:{_RESET} {len(missing_images)} images missing in generated/:")
             print(f"  IDs: {', '.join(map(str, missing_images[:20]))}")
             print(f"  These clips will be skipped in {mode} mode.")
             pending_ids = [cid for cid in pending_ids if cid not in missing_images]
-
-    # Для batch_frame: строим карту end_image (клип N → изображение клипа N+1)
-    end_image_map: Dict[int, str] = {}
-    if mode == 'batch_frame':
-        ordered = sorted(pending_ids)
-        for i, cid in enumerate(ordered):
-            next_cid = ordered[i + 1] if i + 1 < len(ordered) else cid
-            img = _find_image(next_cid) or _find_image(cid)
-            if img:
-                end_image_map[cid] = img
-        print(f"  Batch-frame pairs built: {len(end_image_map)}")
-
-    # Проверка ref/ для components
-    if mode == 'components':
-        ref_path = Path(effective_ref_dir)
-        if not ref_path.exists() or not any(
-            f.suffix.lower() in IMAGE_EXTENSIONS
-            for f in ref_path.iterdir() if f.is_file()
-        ):
-            raise FileNotFoundError(
-                f"No reference images found in {effective_ref_dir}. "
-                f"Components mode requires ref/ folder with images."
-            )
-        ref_count = sum(1 for f in ref_path.iterdir()
-                        if f.is_file() and f.suffix.lower() in IMAGE_EXTENSIONS)
-        print(f"  References: {ref_count} images in {ref_path}")
-
-        # ── Предполётная проверка рефов через VeoNonStop Banana Pro ──
-        _skip_pf = os.environ.get('BEGO_SKIP_PREFLIGHT', '0') == '1'
-        if _skip_pf:
-            print(f"  [PREFLIGHT] Skipped (user disabled)")
-            logging.info("PREFLIGHT components: skipped by user (BEGO_SKIP_PREFLIGHT=1)")
-        elif config.REF_PREFLIGHT and config.REMIX_AVAILABLE:
-            import tempfile, os as _os
-            print(f"  [PREFLIGHT] Testing components refs via VeoNonStop Banana...")
-            logging.info("PREFLIGHT components: testing refs via VeoNonStop Banana")
-            try:
-                _pf_key_def = _KEY_DEFS[_active_keys[0] - 1]
-                _pf_client = VeoNonStopClient(api_key=_pf_key_def[0], base_url=_pf_key_def[3])
-                _pf_aspect = config.VEONONSTOP_ASPECT_RATIO
-                _pf_refs = _load_ref_images(effective_ref_dir)
-                _pf_test_num = [0]
-
-                _PF_NET_KW = ['connection', 'reset', 'aborted', 'timeout', 'refused', 'network', 'socket',
-                             '503', '502', '429', '500', 'service unavailable', 'bad gateway',
-                             'too many requests', 'internal server error']
-                _CENS_KW = ['invalid argument', 'safety', 'blocked', 'censored',
-                            'harmful', 'policy', 'prohibited', 'violat',
-                            'prominent person', 'dangerous', 'inappropriate']
-
-                def _pf_is_cens(s):
-                    lo = s.lower()
-                    return any(k in lo for k in _CENS_KW)
-
-                def _pf_is_net(s):
-                    lo = s.lower()
-                    return any(k in lo for k in _PF_NET_KW)
-
-                _pf_last_fail_reason = [None]  # 'network' | 'censorship' | 'unknown'
-
-                def _pf_banana_ok(refs_subset, label='', _retries=3):
-                    if not refs_subset:
-                        return True
-                    _pf_test_num[0] += 1
-                    tag = f"[{_pf_test_num[0]}]" if not label else f"[{_pf_test_num[0]}] {label}"
-                    desc = f"  [PREFLIGHT] {tag} {len(refs_subset)} ref(s)"
-                    for attempt in range(1, _retries + 2):
-                        _exc: list = [None]
-                        _t0 = [time.time()]
-                        try:
-                            with tempfile.NamedTemporaryFile(suffix='.png', delete=False) as tmp:
-                                tmp_path = tmp.name
-                        except Exception:
-                            return True
-
-                        def _run():
-                            try:
-                                _pf_client.generate_banana(
-                                    "abstract cinematic background, no people",
-                                    output_path=tmp_path,
-                                    aspect_ratio=_pf_aspect,
-                                    reference_images=refs_subset,
-                                )
-                            except Exception as e:
-                                _exc[0] = e
-                            finally:
-                                if _os.path.exists(tmp_path):
-                                    try:
-                                        _os.unlink(tmp_path)
-                                    except Exception:
-                                        pass
-
-                        retry_label = desc if attempt == 1 else f"{desc} [retry {attempt-1}/{_retries}]"
-                        t = threading.Thread(target=_run, daemon=True)
-                        t.start()
-                        with tqdm(total=150, desc=retry_label, unit="s",
-                                  bar_format="{desc}: {bar}| {n:.0f}/{total}s", leave=False) as pbar:
-                            while t.is_alive():
-                                time.sleep(1)
-                                pbar.update(1)
-                        t.join()
-                        elapsed = int(time.time() - _t0[0])
-                        if _exc[0] is None:
-                            names = ', '.join(r.get('name', '?') for r in refs_subset)
-                            print(f"  {_GREEN}[PREFLIGHT]{_RESET} {tag} {len(refs_subset)} ref(s): {names} -> OK ({elapsed}s)", flush=True)
-                            logging.info(f"PREFLIGHT components [{tag}]: OK")
-                            return True
-                        err_str = str(_exc[0])
-                        if _pf_is_cens(err_str):
-                            names = ', '.join(r.get('name', '?') for r in refs_subset)
-                            print(f"  {_RED}[PREFLIGHT]{_RESET} {tag} {len(refs_subset)} ref(s): {names} -> BLOCKED ({elapsed}s)", flush=True)
-                            logging.warning(f"PREFLIGHT components [{tag}]: BLOCKED — {_exc[0]}")
-                            _pf_last_fail_reason[0] = 'censorship'
-                            return False
-                        if _pf_is_net(err_str) and attempt <= _retries:
-                            wait = 15 * attempt
-                            print(f"  {_YELLOW}[PREFLIGHT]{_RESET} {tag}: network error (attempt {attempt}) — {err_str[:80]}", flush=True)
-                            time.sleep(wait)
-                            continue
-                        print(f"  {_RED}[PREFLIGHT]{_RESET} {tag}: error ({elapsed}s): {err_str[:120]}", flush=True)
-                        logging.error(f"PREFLIGHT components [{tag}]: unrecognized error — {_exc[0]}")
-                        _pf_last_fail_reason[0] = 'unknown'
-                        return False
-                    # all retries exhausted on network errors
-                    print(f"  {_RED}[PREFLIGHT]{_RESET} {tag}: API unreachable after {_retries} retries", flush=True)
-                    logging.error(f"PREFLIGHT components [{tag}]: API unreachable after {_retries} retries")
-                    _pf_last_fail_reason[0] = 'network'
-                    return False
-
-                _pf_all_ok = _pf_banana_ok(_pf_refs, label='ALL') if _pf_refs else True
-                if not _pf_all_ok and _pf_last_fail_reason[0] in ('network', 'unknown'):
-                    # Banana API is down but components uses VeoNonStop — skip preflight, try anyway
-                    print(f"  {_YELLOW}[PREFLIGHT]{_RESET} Banana API unavailable — skipping preflight (components uses VeoNonStop, not Banana)")
-                    logging.warning("PREFLIGHT components: Banana API down, skipping — components will try VeoNonStop directly")
-                elif not _pf_all_ok and _pf_last_fail_reason[0] == 'censorship':
-                    print(f"  {_RED}[PREFLIGHT]{_RESET} BLOCKED — binary search for bad ref(s)...")
-                    logging.warning("PREFLIGHT components: BLOCKED — isolating via binary search")
-
-                    def _pf_isolate(refs_list, offset=0):
-                        if not refs_list:
-                            return []
-                        if len(refs_list) == 1:
-                            lbl = f"single: {refs_list[0].get('name', '?')}"
-                            return [offset] if not _pf_banana_ok(refs_list, label=lbl) else []
-                        mid = len(refs_list) // 2
-                        bad = []
-                        if not _pf_banana_ok(refs_list[:mid], label=f"left {offset+1}-{offset+mid}"):
-                            bad.extend(_pf_isolate(refs_list[:mid], offset))
-                        if not _pf_banana_ok(refs_list[mid:], label=f"right {offset+mid+1}-{offset+len(refs_list)}"):
-                            bad.extend(_pf_isolate(refs_list[mid:], offset + mid))
-                        return bad
-
-                    bad_idxs = _pf_isolate(_pf_refs)
-                    bad_names = [_pf_refs[i].get('name', f'ref_{i}') for i in bad_idxs]
-                    print(f"  {_RED}[PREFLIGHT]{_RESET} Bad refs: {bad_names}")
-                    logging.warning(f"PREFLIGHT components: bad refs: {bad_names}")
-
-                    remixed_any = False
-                    for idx in bad_idxs:
-                        ref_name = _pf_refs[idx].get('name', '')
-                        orig_file = None
-                        for ext in ('.jpg', '.jpeg', '.png', '.webp'):
-                            candidate = ref_path / (ref_name + ext)
-                            if candidate.exists():
-                                orig_file = candidate
-                                break
-                        if orig_file is None:
-                            logging.warning(f"PREFLIGHT components: file not found for ref '{ref_name}'")
-                            print(f"  {_YELLOW}[PREFLIGHT]{_RESET} File not found for ref '{ref_name}' — skipping remix")
-                            continue
-                        try:
-                            remix_ref(str(orig_file), str(orig_file))
-                            remixed_any = True
-                            logging.info(f"PREFLIGHT components: {config.REMIX_ENGINE.upper()} remixed {orig_file.name} in-place")
-                        except Exception as e:
-                            logging.error(f"PREFLIGHT components: {config.REMIX_ENGINE.upper()} remix failed for {orig_file.name}: {e}")
-                            print(f"  {_RED}[PREFLIGHT]{_RESET} {config.REMIX_ENGINE.upper()} remix failed for {orig_file.name}: {e}")
-
-                    if remixed_any:
-                        print(f"  {_YELLOW}[PREFLIGHT]{_RESET} Re-testing with remixed refs...")
-                        _pf_refs = _load_ref_images(effective_ref_dir)
-                        if not _pf_banana_ok(_pf_refs, label='ALL (remixed)'):
-                            logging.error(f"PREFLIGHT components: still blocked after {config.REMIX_ENGINE.upper()} remix — stopping")
-                            raise RuntimeError(
-                                f"PREFLIGHT FAILED: components refs blocked even after {config.REMIX_ENGINE.upper()} remix.\n"
-                                "Fix: replace blocked ref images manually."
-                            )
-                        else:
-                            print(f"  {_GREEN}[PREFLIGHT]{_RESET} OK after {config.REMIX_ENGINE.upper()} remix — continuing with remixed refs")
-                            logging.info(f"PREFLIGHT components: OK after {config.REMIX_ENGINE.upper()} remix")
-                    else:
-                        logging.error(f"PREFLIGHT components: no refs remixed ({config.REMIX_ENGINE.upper()} unavailable?) — stopping")
-                        raise RuntimeError(
-                            f"PREFLIGHT FAILED: components refs blocked and {config.REMIX_ENGINE.upper()} remix unavailable.\n"
-                            "Fix: check the CinAI session for the remixer (REMIX_ENGINE=cinai) in .env."
-                        )
-                else:
-                    logging.info("PREFLIGHT components: refs OK")
-
-            except RuntimeError:
-                raise
-            except Exception as e:
-                logging.error(f"PREFLIGHT components: failed: {e}")
-                print(f"  {_RED}[PREFLIGHT]{_RESET} Failed: {e}")
-                raise RuntimeError(f"PREFLIGHT FAILED: {e}. VeoNonStop API may be down.")
 
     # ------------------------------------------------------------------
     # 4. Инициализация клиента + сброс зомби-тасков + семафор
@@ -2859,7 +2470,7 @@ def generate_all_videos(
     # Multi-key init: loop over active_keys, create client per key
     # ------------------------------------------------------------------
     # Клиенты по ключам, чистка зомби и лимиты аккаунта — общая функция:
-    # ею же пользуется наблюдатель параллакса, чтобы не поднимать своих
+    # ею же пользуется общая очередь прогона, чтобы не поднимать своих
     # клиентов и не считать слоты отдельно (слоты у ключа общие).
     #
     # Если пайплайн уже создал клиентов и положил их в общую очередь — берём
@@ -2902,7 +2513,7 @@ def generate_all_videos(
 
     if queue is not None:
         # Общая очередь прогона: рабочие наняты один раз, слоты ключа считаются
-        # в ОДНОМ месте вместе с параллаксом. Нет очереди (стадию запустили
+        # в ОДНОМ месте. Нет очереди (стадию запустили
         # отдельным BAT, мимо пайплайна) — работаем своим пулом, как раньше.
         print(f"  Очередь прогона: общая, рабочих {queue.workers}")
         logging.info("VideoQueue: стадия %s работает через общую очередь "
@@ -3090,7 +2701,7 @@ def generate_all_videos(
                     else:
                         return
                     image_path = None
-                    if mode in ('i2v', 'batch_frame'):
+                    if mode == 'i2v':
                         image_path = _find_image(cid)
                     # Worker-assignment: клиент определяется ВНУТРИ воркера по worker_id
                     _task_kwargs = dict(
@@ -3099,12 +2710,10 @@ def generate_all_videos(
                         prompt=pending_prompts[cid],
                         mode=mode,
                         image_path=image_path,
-                        ref_dir=effective_ref_dir if mode == 'components' else None,
                         output_dir=output_dir,
                         aspect_ratio=aspect_ratio,
                         worker_id_fn=_get_worker_id,
                         single_prompt_mode=bool(single_prompt),
-                        end_image_path=end_image_map.get(cid) if mode == 'batch_frame' else None,
                         clients_cfg_list=clients_cfg,
                         ok_run=_ok_run,
                         upscale_video=upscale_video,
@@ -3113,8 +2722,8 @@ def generate_all_videos(
                     )
                     if queue is not None:
                         # Общая очередь прогона: рабочие наняты один раз, слоты
-                        # ключа считаются в одном месте, и параллакс кладёт сюда
-                        # же. Свой пул при этом не используется вовсе.
+                        # ключа считаются в одном месте. Свой пул при этом не
+                        # используется вовсе.
                         fut = queue.put(_run_claimed_single, claim,
                                         label=f'clip {cid}', **_task_kwargs)
                     else:
@@ -3245,62 +2854,15 @@ def generate_all_videos(
                 was_interrupted = True
                 break
 
-            # ── Silent mode: авто-ретрай до N циклов ─────────────
-            if silent:
-                _max_cycles = config.VEONONSTOP_MAX_SILENT_CYCLES
-                if cycle_num < _max_cycles:
-                    print(f"\n  {_YELLOW}[SILENT]{_RESET} {len(failed_ids)} clips failed, auto-retrying (cycle {cycle_num + 1}/{_max_cycles})...")
-                    logging.info(f"Silent mode: {len(failed_ids)} failed after cycle {cycle_num}, auto-retrying ({cycle_num + 1}/{_max_cycles})")
-                    continue
-                else:
-                    print(f"\n  {_YELLOW}[SILENT]{_RESET} {len(failed_ids)} clips still failed after {cycle_num} cycles. Giving up.")
-                    logging.warning(f"Silent mode: {len(failed_ids)} failed after {cycle_num} cycles (max {_max_cycles}), stopping")
-                    break
-
-            # ── Interactive mode: спрашиваем юзера ────────────────
-            print("\n" + "=" * 60)
-            print(f"  {_RED}MISSING CLIPS ({len(failed_ids)} total):{_RESET}")
-            for cid in failed_ids:
-                last_r = next((r for r in reversed(cycle_results) if r['id'] == cid), None)
-                err = (last_r.get('error', '') if last_r else '')[:80]
-                print(f"  #{cid:03d}: {err}")
-            print("=" * 60)
-
-            print(f"\n  {_YELLOW}What would you like to do?{_RESET}")
-            print(f"    [1] Retry missing clips ({len(failed_ids)})")
-            print(f"    [2] Finish — skip failed clips")
-            print()
-
-            # Auto-retry when running as subprocess (no TTY / stdin closed) OR inside begoframe GUI
-            # (in-process thread — stdin может быть привязан к скрытой CMD-консоли, юзер не видит)
-            _is_gui = os.environ.get('BEGO_GUI_MODE') == '1'
-            _is_interactive = (
-                not _is_gui
-                and sys.stdin is not None
-                and hasattr(sys.stdin, 'isatty')
-                and sys.stdin.isatty()
-            )
-            if not _is_interactive:
-                _reason = 'GUI mode' if _is_gui else 'No TTY'
-                print(f"  [AUTO] {_reason} — auto-selecting [1] Retry")
-                choice = '1'
-            else:
-                while True:
-                    try:
-                        choice = input("  Select [1/2]: ").strip()
-                    except EOFError:
-                        print("  [AUTO] EOF on stdin — auto-selecting [1] Retry")
-                        choice = '1'
-                        break
-                    if choice == '1':
-                        break
-                    elif choice == '2':
-                        failed_ids = []
-                        break
-                    print("  Enter 1 or 2")
-
-            if not failed_ids or choice == '2':
-                break
+            # ── Авто-ретрай: до N циклов («Циклов» в «Конвейере») ──
+            _max_cycles = config.VEONONSTOP_MAX_SILENT_CYCLES
+            if cycle_num < _max_cycles:
+                print(f"\n  {_YELLOW}[SILENT]{_RESET} {len(failed_ids)} clips failed, auto-retrying (cycle {cycle_num + 1}/{_max_cycles})...")
+                logging.info(f"Silent mode: {len(failed_ids)} failed after cycle {cycle_num}, auto-retrying ({cycle_num + 1}/{_max_cycles})")
+                continue
+            print(f"\n  {_YELLOW}[SILENT]{_RESET} {len(failed_ids)} clips still failed after {cycle_num} cycles. Giving up.")
+            logging.warning(f"Silent mode: {len(failed_ids)} failed after {cycle_num} cycles (max {_max_cycles}), stopping")
+            break
 
     finally:
         # Восстанавливаем оригинальный signal handler

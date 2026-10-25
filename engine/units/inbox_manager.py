@@ -7,7 +7,7 @@ import os
 import stat
 import shutil
 from pathlib import Path
-from typing import List, Dict, Any
+from typing import Dict, Any
 from datetime import datetime
 import json
 
@@ -132,115 +132,6 @@ def validate_style_guide(style_guide: Path) -> tuple[bool, str]:
     return True, f"✓ Style guide валиден: {style_guide}"
 
 
-# ============================================================================
-def get_ready_files(ready_dir: Path) -> List[Path]:
-    """
-    Получить список аудиофайлов из pipeline_queue
-    
-    Args:
-        ready_dir: Путь к папке pipeline_queue
-    
-    Returns:
-        Список путей к аудиофайлам
-    """
-    ready_files = []
-
-    for ext in SUPPORTED_INPUT_EXTENSIONS:
-        ready_files.extend(ready_dir.glob(f'*{ext}'))
-        ready_files.extend(ready_dir.glob(f'*{ext.upper()}'))
-    
-    # Сортировка по имени
-    ready_files = sorted(set(ready_files), key=lambda x: x.name.lower())
-    
-    return ready_files
-
-
-def get_style_guide_for_project(audio_file: Path, ready_dir: Path) -> Path:
-    """
-    Получить style guide для проекта
-
-    Логика:
-    1. Если есть файл начинающийся с SG_ALL (*.txt, *.md) — использовать его для всех
-    2. Иначе искать файл который начинается с имени аудиофайла и содержит _style
-
-    Args:
-        audio_file: Путь к аудиофайлу
-        ready_dir: Путь к папке pipeline_queue
-
-    Returns:
-        Путь к style guide или None
-    """
-    # 1. Проверка SG_ALL* (общий для всех)
-    # Ищем файлы которые начинаются с SG_ALL (любые .txt, .md)
-    sg_all_variants = list(ready_dir.glob('SG_ALL*.txt')) + list(ready_dir.glob('SG_ALL*.md'))
-
-    if sg_all_variants:
-        # Берём первый найденный
-        return sg_all_variants[0]
-
-    # 2. Поиск индивидуального style guide
-    # Ищем файлы которые НАЧИНАЮТСЯ с имени аудиофайла и содержат _style или имеют формат {аудио}_{пометка}.txt
-    audio_name = audio_file.stem  # Имя без расширения
-
-    # Собираем все .txt и .md файлы
-    all_text_files = list(ready_dir.glob('*.txt')) + list(ready_dir.glob('*.md'))
-
-    # Фильтруем: имя файла должно начинаться с audio_name и содержать хотя бы одно подчёркивание после audio_name
-    for file in all_text_files:
-        file_name_lower = file.name.lower()
-        audio_name_lower = audio_name.lower()
-
-        # Проверяем что имя файла начинается с названия аудио и имеет дополнительный суффикс
-        if file_name_lower.startswith(audio_name_lower + '_'):
-            # Исключаем файлы которые являются самим аудио/видео
-            if file.suffix.lower() not in SUPPORTED_INPUT_EXTENSIONS:
-                return file
-
-    return None
-
-
-def get_all_style_guides_for_audio(audio_file: Path, ready_dir: Path) -> List[Path]:
-    """
-    Получить ВСЕ style guide для аудиофайла (индивидуальные)
-
-    Args:
-        audio_file: Путь к аудиофайлу
-        ready_dir: Путь к папке pipeline_queue
-
-    Returns:
-        Список путей к style guide
-    """
-    audio_name = audio_file.stem
-    all_text_files = list(ready_dir.glob('*.txt')) + list(ready_dir.glob('*.md'))
-    guides = []
-
-    for file in all_text_files:
-        file_name_lower = file.name.lower()
-        audio_name_lower = audio_name.lower()
-
-        # Проверяем что имя файла начинается с названия аудио
-        # И это не сам аудиофайл (не .wav/.mp3/.mp4 и т.д.)
-        if file_name_lower.startswith(audio_name_lower + '_') or file_name_lower.startswith(audio_name_lower + '-'):
-            # Исключаем файлы которые являются самим аудио/видео (на всякий случай)
-            if file.suffix.lower() not in SUPPORTED_INPUT_EXTENSIONS:
-                guides.append(file)
-
-    return sorted(guides, key=lambda x: x.name)
-
-
-def get_sg_all_file(ready_dir: Path) -> Path:
-    """
-    Проверить наличие SG_ALL файла
-
-    Args:
-        ready_dir: Путь к папке pipeline_queue
-
-    Returns:
-        Путь к SG_ALL файлу или None
-    """
-    sg_all_variants = list(ready_dir.glob('SG_ALL*.txt')) + list(ready_dir.glob('SG_ALL*.md'))
-    return sg_all_variants[0] if sg_all_variants else None
-
 
 # Сколько символов имени аудио берём в название проекта.
 #
@@ -299,15 +190,14 @@ def get_project_name(audio_file: Path, style_guide: Path) -> str:
     return f"{audio_name}_{ts}"
 
 
-def create_project_folder(audio_file: Path, projects_dir: Path, style_guide: Path = None, copy_audio: bool = False) -> Path:
+def create_project_folder(audio_file: Path, projects_dir: Path, style_guide: Path = None) -> Path:
     """
-    Создать папку проекта и скопировать/переместить аудиофайл
+    Создать папку проекта и скопировать в неё аудиофайл
 
     Args:
         audio_file: Путь к аудиофайлу
         projects_dir: Путь к папке projects
         style_guide: Путь к style guide (опционально, для формирования имени проекта)
-        copy_audio: Если True — копировать аудио, иначе перемещать
 
     Returns:
         Путь к папке проекта
@@ -324,10 +214,8 @@ def create_project_folder(audio_file: Path, projects_dir: Path, style_guide: Pat
     # Папка проекта
     project_dir = projects_dir / project_name
 
-    # Создание папки и подпапки для референсов обложек
+    # Создание папки проекта и папок для кадров и видео
     project_dir.mkdir(parents=True, exist_ok=True)
-    (project_dir / 'ref_thumb').mkdir(exist_ok=True)
-    (project_dir / 'ref').mkdir(exist_ok=True)
     (project_dir / 'vid_img').mkdir(exist_ok=True)
     (project_dir / 'generated').mkdir(exist_ok=True)
 
@@ -381,7 +269,7 @@ def copy_single_prompt(project_dir, source) -> bool:
     return True
 
 
-def setup_project(audio_file: Path, ready_dir: Path, projects_dir: Path, concat_script: Path, style_guide: Path = None, copy_audio: bool = False) -> Dict[str, Any]:
+def setup_project(audio_file: Path, ready_dir: Path, projects_dir: Path, concat_script: Path, style_guide: Path = None) -> Dict[str, Any]:
     """
     Полная настройка проекта с валидацией
 
@@ -390,8 +278,7 @@ def setup_project(audio_file: Path, ready_dir: Path, projects_dir: Path, concat_
         ready_dir: Папка pipeline_queue
         projects_dir: Папка projects
         concat_script: Путь к assemble.py
-        style_guide: Путь к style guide (опционально, если уже выбран)
-        copy_audio: Если True — копировать аудио, иначе перемещать
+        style_guide: Стайлгайд, выбранный в «Конвейере» (None — проект без режиссуры)
 
     Returns:
         Информация о проекте
@@ -420,10 +307,6 @@ def setup_project(audio_file: Path, ready_dir: Path, projects_dir: Path, concat_
     if not concat_script.exists():
         raise FileNotFoundError(f"Скрипт склейки не найден: {concat_script}")
 
-    # Если style guide не передан — ищем его
-    if style_guide is None:
-        style_guide = get_style_guide_for_project(audio_file, ready_dir)
-
     # Формируем имя проекта
     if style_guide:
         project_name = get_project_name(audio_file, style_guide)
@@ -440,14 +323,14 @@ def setup_project(audio_file: Path, ready_dir: Path, projects_dir: Path, concat_
     is_valid, msg = validate_style_guide(style_guide)
     if not is_valid:
         print(f"   ⚠️  {msg}")
-        print(f"      Создайте {audio_file.stem}_style.txt в inbox/ или SG_ALL.txt")
+        print("      Выберите стайлгайд в «Конвейере»")
     else:
         print(f"   [OK] Style guide: {style_guide.name}")
 
     # Создание папки и перемещение аудио
-    project_dir = create_project_folder(audio_file, projects_dir, style_guide, copy_audio)
+    project_dir = create_project_folder(audio_file, projects_dir, style_guide)
     print(f"   [OK] Папка: {project_dir}")
-    print(f"   [OK] Аудиофайл {'скопирован' if copy_audio else 'перемещён'}: {audio_file.name}")
+    print(f"   [OK] Аудиофайл перемещён: {audio_file.name}")
 
     # Копирование style guide в папку проекта
     if style_guide and style_guide.exists():
@@ -457,75 +340,6 @@ def setup_project(audio_file: Path, ready_dir: Path, projects_dir: Path, concat_
         dest_style = project_dir / style_filename
         shutil.copy2(str(style_guide), str(dest_style))
         print(f"   [OK] {style_filename}")
-
-    # Копирование ref/ (style-reference images для banana_ref)
-    # Приоритет: BEGO_REF_MAP[audio_name] → BEGO_REF_STAGING → inbox/ref/
-    # BEGO_REFS_DISABLED=1 (BegoFrame) — референсов в программе нет: не копируем ничего,
-    # иначе забытые файлы в inbox/ref/ молча попали бы в генерацию.
-    _ref_staging = os.environ.get('BEGO_REF_STAGING', '')
-    _ref_map_raw = os.environ.get('BEGO_REF_MAP', '')
-    if os.environ.get('BEGO_REFS_DISABLED', '') == '1':
-        ref_src = None
-    elif _ref_map_raw:
-        try:
-            _ref_map_dict = json.loads(_ref_map_raw)
-            _per_file = _ref_map_dict.get(audio_file.name, '')
-            ref_src = Path(_per_file) if _per_file and Path(_per_file).exists() \
-                      else (Path(_ref_staging) if _ref_staging and Path(_ref_staging).exists() else ready_dir / 'ref')
-        except Exception:
-            ref_src = Path(_ref_staging) if _ref_staging and Path(_ref_staging).exists() else ready_dir / 'ref'
-    else:
-        ref_src = Path(_ref_staging) if _ref_staging and Path(_ref_staging).exists() else ready_dir / 'ref'
-    if ref_src is not None and ref_src.exists() and ref_src.is_dir():
-        ref_dst = project_dir / 'ref'
-        ref_dst.mkdir(exist_ok=True)
-        n_refs = 0
-        for f in ref_src.iterdir():
-            if f.is_file():
-                dst_f = ref_dst / f.name
-                if not dst_f.exists():
-                    shutil.copy2(str(f), str(dst_f))
-                n_refs += 1
-        if n_refs:
-            print(f"   [OK] ref/ ({n_refs} files)")
-        # Staging НЕ удаляем здесь — он нужен для следующих проектов в очереди.
-        # Очистка происходит в начале следующего pipeline-запуска (begoframe.py).
-
-    # Копирование ref_thumb/ (cover reference images для YT Packer)
-    _cover_staging = os.environ.get('BEGO_COVER_REF_STAGING', '')
-    cover_src = Path(_cover_staging) if _cover_staging and Path(_cover_staging).exists() else None
-    if cover_src and cover_src.is_dir():
-        cover_dst = project_dir / 'ref_thumb'
-        cover_dst.mkdir(exist_ok=True)
-        n_cover = 0
-        for f in cover_src.iterdir():
-            if f.is_file():
-                dst_f = cover_dst / f.name
-                if not dst_f.exists():
-                    shutil.copy2(str(f), str(dst_f))
-                n_cover += 1
-        if n_cover:
-            print(f"   [OK] ref_thumb/ ({n_cover} files)")
-        # Staging НЕ удаляем здесь — нужен для следующих проектов в очереди.
-
-    # Копирование logo.png в проект (только если WATERMARK_MODE=logo)
-    # assemble.py автоматически подхватывает logo.png из папки проекта при старте
-    if os.environ.get('WATERMARK_MODE', '') == 'logo':
-        _logo_map_raw = os.environ.get('BEGO_LOGO_MAP', '')
-        if _logo_map_raw:
-            try:
-                _logo_map_dict = json.loads(_logo_map_raw)
-                _logo_src = _logo_map_dict.get(audio_file.name, '')
-                if _logo_src and Path(_logo_src).exists():
-                    shutil.copy2(_logo_src, str(project_dir / 'logo.png'))
-                    print(f"   [OK] logo.png ({Path(_logo_src).name})")
-            except Exception as _le:
-                print(f"   [WARN] logo_map: {_le}")
-        else:
-            _logo_path_env = os.environ.get('LOGO_PATH', '')
-            if _logo_path_env and Path(_logo_path_env).exists():
-                shutil.copy2(_logo_path_env, str(project_dir / 'logo.png'))
-                print(f"   [OK] logo.png ({Path(_logo_path_env).name})")
 
     # Обложка ролика: первый кадр начнётся с неё же, только ожившей.
     # Карта «имя аудиофайла → путь к обложке»: обложка ОДНА на файл (печём её

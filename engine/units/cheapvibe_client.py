@@ -1,5 +1,5 @@
 """
-Клиент CheapVibeCode — картинки GPT Image 2 и Grok Imagine через OpenAI-совместимый API.
+Клиент CheapVibeCode — картинки GPT Image 2 через OpenAI-совместимый API.
 
 Как и VertexClient, повторяет интерфейс `VeoNonStopClient` в части, нужной
 стадии картинок (`generate_banana`, `generate_imagen`, служебные вызовы), поэтому
@@ -8,15 +8,13 @@
 
 Эндпоинт (документация провайдера):
   POST {base}/images/generations, JSON:
-  {"model": "gpt-image-2" | "grok-imagine-image" | "nano-banana-2", "prompt": ..., "size": "1536x1024",
+  {"model": "gpt-image-2", "prompt": ..., "size": "1536x1024",
    "quality": "low|medium|high", "n": 1, "response_format": "b64_json"}
 Ответ OpenAI-формата: {"data": [{"b64_json": ...}]} (или {"url": ...}).
 Авторизация — `Authorization: Bearer <ключ>`. Модель — CHEAPVIBE_IMAGE_MODEL.
 
-Списание фиксированное за картинку и зависит от модели и качества (токенов):
-  gpt-image-2:        low 50K,  medium 100K, high 150K
-  grok-imagine-image: low 100K, medium 250K, high 350K
-  nano-banana-2:      только low 100K
+Списание фиксированное за картинку и зависит от качества (токенов):
+  gpt-image-2: low 50K, medium 100K, high 150K
 """
 
 import base64
@@ -51,9 +49,7 @@ except ImportError:                                               # pragma: no c
 
 DEFAULT_BASE = 'https://ru.cheapvibecode.ru/v1'
 DEFAULT_MODEL = 'gpt-image-2'
-MODELS = ('gpt-image-2', 'grok-imagine-image', 'nano-banana-2')
-# Качества по моделям: у Nano Banana 2 провайдер принимает только low
-MODEL_QUALITIES = {'nano-banana-2': ('low',)}
+MODELS = ('gpt-image-2',)
 SIZES = ('1024x1024', '1536x1024', '1024x1536', '2048x2048')
 QUALITIES = ('low', 'medium', 'high')
 
@@ -88,8 +84,7 @@ class CheapVibeClient:
         size = (size or os.environ.get('CHEAPVIBE_IMAGE_SIZE', '') or '1536x1024').strip().lower()
         self.size = size if size in SIZES else '1536x1024'
         quality = (quality or os.environ.get('CHEAPVIBE_IMAGE_QUALITY', '') or 'medium').strip().lower()
-        allowed = MODEL_QUALITIES.get(self.model, QUALITIES)
-        self.quality = quality if quality in allowed else ('medium' if 'medium' in allowed else allowed[0])
+        self.quality = quality if quality in QUALITIES else 'medium'
         if not self.api_key:
             raise ValueError("CHEAPVIBE_API_KEY не задан (Настройки → CheapVibeCode)")
         self.headers = {'Authorization': f'Bearer {self.api_key}', 'Content-Type': 'application/json'}
@@ -147,11 +142,9 @@ class CheapVibeClient:
 
     # --------------------------------------------------------------- картинки
     def generate_banana(self, prompt: str, output_path: str, aspect_ratio: Optional[str] = None,
-                        num_images: int = 1, model_key: Optional[str] = None,
-                        reference_images: Optional[List[Dict[str, str]]] = None,
-                        use_all_ref_images: bool = False) -> str:
+                        num_images: int = 1, model_key: Optional[str] = None) -> str:
         """Картинка по тексту. Имя и параметры оставлены для совместимости со стадиями:
-        размер задаётся в настройках (CHEAPVIBE_IMAGE_SIZE), референсы не используются."""
+        размер задаётся в настройках (CHEAPVIBE_IMAGE_SIZE)."""
         logging.info("CheapVibeCode image: model=%s size=%s quality=%s", self.model, self.size, self.quality)
         # Формат в теле — только размером (size подобран под формат ролика); текстом — всегда.
         from units.frame_format import with_frame_format

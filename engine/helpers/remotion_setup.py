@@ -5,8 +5,8 @@ Remotion — это npm-пакеты, поэтому нужен Node.js (node и
 (Chrome Headless Shell, ~100 МБ — Remotion кладёт его в node_modules/.remotion).
 Сцены клипов пишутся в её подпапку scenes/, чтобы импорт `remotion` находил пакеты.
 
-    python remotion_setup.py            # установить / обновить
-    python remotion_setup.py --status   # состояние в JSON
+Запускается программой из блока «Моушн-графика» (установить / обновить);
+состояние программа читает напрямую через `status()`.
 """
 from __future__ import annotations
 
@@ -180,9 +180,6 @@ def ensure(log=print) -> bool:
 
 
 def main() -> int:
-    if "--status" in sys.argv:
-        print(json.dumps(status(), ensure_ascii=False))
-        return 0
     print(f"Node.js: {node_version() or 'не найден'}", flush=True)
     ok = ensure(lambda m: print(m, flush=True))
     print("[OK] Remotion готов" if ok else "[ERROR] Remotion не установлен", flush=True)

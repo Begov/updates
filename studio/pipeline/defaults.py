@@ -51,6 +51,13 @@ def _choice(value, allowed, fallback):
     return value if value in allowed else fallback
 
 
+def _cinai_image(value) -> str:
+    """Модель картинок CinAI из .env: убранная -> преемник, неизвестная -> по умолчанию."""
+    value = str(value or "").strip()
+    return _choice(catalog.CINAI_MODEL_RENAMED.get(value, value), [m for m, _ in catalog.CINAI_MODELS],
+                   catalog.CINAI_MODEL_DEFAULT)
+
+
 def defaults() -> dict:
     """Полный набор значений формы «Конвейер»."""
     d: dict = {}
@@ -132,8 +139,7 @@ def defaults() -> dict:
                                               [s for s, _ in catalog.CHEAPVIBE_SIZES], "1536x1024")
     d["infographic_cheapvibe_quality"] = _choice(str(cfg("INFOGRAPHIC_CHEAPVIBE_QUALITY", "medium")),
                                                  catalog.CHEAPVIBE_QUALITIES, "medium")
-    d["infographic_cinai_model"] = _choice(str(cfg("INFOGRAPHIC_CINAI_MODEL", cfg("CINAI_MODEL", ""))),
-                                           [m for m, _ in catalog.CINAI_MODELS], catalog.CINAI_MODEL_DEFAULT)
+    d["infographic_cinai_model"] = _cinai_image(cfg("INFOGRAPHIC_CINAI_MODEL", cfg("CINAI_MODEL", "")))
     d["infographic_cinai_quality"] = "1K"     # у бесплатных моделей CinAI разрешение не выбирается
     d["infographic_veo_model"] = _choice(str(cfg("INFOGRAPHIC_VEONONSTOP_BANANA_MODEL", "GEM_PIX_2")),
                                          [m for m, _ in catalog.BANANA_MODELS], "GEM_PIX_2")
@@ -159,7 +165,7 @@ def defaults() -> dict:
     d["video_provider"] = _choice(env_text("BEGO_VIDEO_PROVIDER", ""), catalog.OWN_VIDEO_PROVIDERS, "veononstop")
     d["cinai_video_parallel"] = max(1, min(6, _int("CINAI_VIDEO_MAX_PARALLEL", 3)))
     video_model = str(cfg("CINAI_VIDEO_MODEL", "")).strip()
-    video_model = "veo-3-1-fast-v3" if video_model == "veo-3-1-fast-v2" else video_model   # v2 убран у CinAI
+    video_model = catalog.CINAI_VIDEO_RENAMED.get(video_model, video_model)
     d["cinai_video_model"] = _choice(video_model, [m for m, _ in catalog.CINAI_VIDEO_MODELS],
                                      catalog.CINAI_VIDEO_MODELS[0][0])
     d["royaltechno_video_parallel"] = max(1, min(20, _int("ROYALTECHNO_VIDEO_PARALLEL", 4)))
@@ -175,8 +181,7 @@ def defaults() -> dict:
     d["veo_imggen_parallel"] = _int_text("BEGO_IMGGEN_PARALLEL", _int("VEONONSTOP_MAX_PARALLEL", 4))
     # params.py приводит значение к нижнему регистру ('2k'), а кнопки — '2K'
     d["image_upscale"] = {"2k": "2K", "4k": "4K"}.get(str(cfg("VEONONSTOP_IMAGE_UPSCALE", "off")).strip().lower(), "off")
-    d["cinai_model"] = _choice(str(cfg("CINAI_MODEL", "")), [m for m, _ in catalog.CINAI_MODELS],
-                               catalog.CINAI_MODEL_DEFAULT)
+    d["cinai_model"] = _cinai_image(cfg("CINAI_MODEL", ""))
     d["cinai_parallel"] = max(1, min(6, _int("CINAI_MAX_PARALLEL", 6)))
     d["cinai_quality"] = "1K"
 
@@ -195,13 +200,6 @@ def defaults() -> dict:
     d["veo_video_key"] = env_text("BEGO_VIDEO_KEY_SLOT", "") or env_text("VEONONSTOP_VIDEO_KEY_SLOT", "1") or "1"
     d["custom_duration"] = _on("VEONONSTOP_CUSTOM_DURATION", True)
     d["inflight_mode"] = env_flag("PIPELINE_INFLIGHT_MODE", False)
-    d["skip_preflight"] = env_flag("BEGO_SKIP_PREFLIGHT", False)
-    d["i2v_parallax"] = _on("VEONONSTOP_I2V_PARALLAX", False)
-    d["i2v_parallax_method"] = _choice(str(cfg("VEONONSTOP_I2V_PARALLAX_METHOD", 1))[:1], ("0", "1", "2", "3"), "1")
-    d["i2v_parallax_mix_perclip"] = _on("VEONONSTOP_I2V_PARALLAX_MIX_PERCLIP", False)
-    d["i2v_parallax_ai"] = _on("VEONONSTOP_I2V_PARALLAX_AI", True)
-    d["i2v_parallax_stock"] = _on("VEONONSTOP_I2V_PARALLAX_STOCK", False)
-    d["i2v_parallax_every_n"] = max(1, _int("VEONONSTOP_I2V_PARALLAX_EVERY_N", 2))
     d["video_live_animate"] = env_flag("BEGO_LIVE_ANIMATE", _bool("VIDEO_LIVE_ANIMATE", False))
     d["video_upscale"] = _bool("VEONONSTOP_VIDEO_UPSCALE", False)
     d["veo_parallel"] = _int("VEONONSTOP_MAX_PARALLEL", 12)
@@ -216,6 +214,7 @@ def defaults() -> dict:
     d["prompt_mode"] = _choice(str(cfg("PIPELINE_PROMPT_MODE", "perclip")), ("single", "perclip"), "perclip")
     d["single_prompt_path"] = ""
     d["codex_adapt_var"] = env_flag("BEGO_CODEX_ADAPT", False)
+    d["motion_sg_path"] = env_text("BEGO_MOTION_SG_PATH", "")
     spec = str(cfg("REWRITE_MODEL", ""))
     d["rewrite_model"] = spec if spec in catalog.REWRITE_SPECS else catalog.default_rewrite_spec()
 
@@ -238,10 +237,6 @@ def defaults() -> dict:
     d["zoom_style_fixed"] = _choice(env_text("BEGO_ZOOM_FIXED", "") or zstyles.split(",")[0].strip(),
                                     catalog.ZOOM_STYLES, "in-center")
     d["zoom_supersample"] = _choice(str(cfg("ZOOM_SUPERSAMPLE", 2) or 2), ("1", "2", "3"), "2")
-    d["watermark"] = "logo" if str(cfg("PIPELINE_WATERMARK", "as_is")) == "logo" else "as_is"
-    d["logo_mode"] = _choice(env_text("BEGO_LOGO_MODE", "one_for_all") or "one_for_all",
-                             ("one_for_all", "individual"), "one_for_all")
-    d["logo_path"] = ""
     d["keep_files"] = _bool("PIPELINE_KEEP_FILES", False)
     d["keep_veo_sound"] = _bool("PIPELINE_KEEP_VEO_SOUND", False)
     d["subtitles_enabled"] = env_flag("BEGO_SUBTITLES_ENABLED", False)
@@ -253,8 +248,6 @@ def defaults() -> dict:
     d["subtitle_phrase_len"] = _int("SUBTITLE_PHRASE_LEN", 50) or 50
 
     # -------------------------------------------------- стайлгайд и очередь
-    d["sg_mode"] = _choice(env_text("BEGO_SG_MODE", "one_for_all") or "one_for_all",
-                           ("one_for_all", "individual"), "one_for_all")
     d["sg_global_path"] = ""
     d["sg_adapt"] = env_flag("BEGO_SG_ADAPT", False)
     return sync_frame_format(sync_cheapvibe_quality(sync_video_skip(d)))
@@ -291,7 +284,7 @@ CHEAPVIBE_QUALITY_PAIRS = (("cheapvibe_model", "cheapvibe_quality"),
 
 
 def sync_cheapvibe_quality(values: dict) -> dict:
-    """Качество CheapVibeCode — только из доступных выбранной модели (у Banana 2 — low)."""
+    """Качество CheapVibeCode — только из доступных выбранной модели."""
     for model_key, quality_key in CHEAPVIBE_QUALITY_PAIRS:
         if model_key in values and quality_key in values:
             values[quality_key] = catalog.cheapvibe_quality(values[model_key], values[quality_key])
@@ -403,15 +396,23 @@ def upgrade_values(values: dict) -> dict:
     # прежние kieai, cinai_grok, cinai_gpt)
     if "remix_engine" in values and values["remix_engine"] != "off":
         values["remix_engine"] = "cinai"
+    # убранные модели CinAI: у кого есть преемник — на него, остальные — на модель по умолчанию
     cinai_free = {m for m, _ in catalog.CINAI_MODELS}
     for key in ("cinai_model", "infographic_cinai_model"):
-        if key in values and values[key] not in cinai_free:
+        if key in values:
+            values[key] = catalog.CINAI_MODEL_RENAMED.get(values[key], values[key])
+            if values[key] not in cinai_free:
+                values.pop(key)
+    # у CheapVibeCode убраны Grok Imagine и Banana 2 (25.10.2026) — на модель по умолчанию
+    for key, _quality in CHEAPVIBE_QUALITY_PAIRS:
+        if key in values and values[key] not in {m for m, _ in catalog.CHEAPVIBE_MODELS}:
             values.pop(key)
     if "cinai_remix_model" in values and values["cinai_remix_model"] not in {m for m, _ in catalog.CINAI_REMIX_MODELS}:
         values.pop("cinai_remix_model")
     # «Veo 3.1 Fast» у CinAI теперь v3: v2 из каталога убран (21.10.2026)
-    if values.get("cinai_video_model") == "veo-3-1-fast-v2":
-        values["cinai_video_model"] = "veo-3-1-fast-v3"
+    if "cinai_video_model" in values:
+        values["cinai_video_model"] = catalog.CINAI_VIDEO_RENAMED.get(values["cinai_video_model"],
+                                                                      values["cinai_video_model"])
     if "cinai_video_model" in values and values["cinai_video_model"] not in {m for m, _ in catalog.CINAI_VIDEO_MODELS}:
         values.pop("cinai_video_model")
     for key in ("cinai_quality", "infographic_cinai_quality", "cinai_remix_quality"):
@@ -434,11 +435,17 @@ def upgrade_values(values: dict) -> dict:
         values.pop(key, None)
     for key in _OLD_FORMAT_KEYS + _OLD_STORY_KEYS:
         values.pop(key, None)
+    # убраны параллакс, режим стайлгайда «для каждого», проверка референсов (skip_preflight)
+    # и логотип канала
+    for key in ("i2v_parallax", "i2v_parallax_method", "i2v_parallax_mix_perclip", "i2v_parallax_ai",
+                "i2v_parallax_stock", "i2v_parallax_every_n", "sg_mode", "skip_preflight",
+                "watermark", "logo_mode", "logo_path"):
+        values.pop(key, None)
     return sync_frame_format(sync_cheapvibe_quality(sync_video_skip(values)))
 
 
 # Ключи, которые не относятся к настройкам генерации и не попадают в пресет
-NON_PRESET_KEYS = {"single_prompt_path", "logo_path", "sg_global_path"}
+NON_PRESET_KEYS = {"single_prompt_path", "sg_global_path"}
 
 
 # ------------------------------------------------------- связи параметров
@@ -455,15 +462,9 @@ def slideshow(v: dict) -> bool:
     return v.get("clip_mode") == "slideshow"
 
 
-def parallax_supported(v: dict) -> bool:
-    """Параллакс работает в i2v и без видео (оживляет каждый N-й готовый кадр)."""
-    return v.get("video_mode") == "i2v" or video_off(v)
-
-
 # Переключатель имеет смысл только при условии: условие перестало выполняться — он
 # выключается (прежнее значение запоминается), выполняется снова — значение возвращается.
 CONDITION_LINKS = (
-    ("i2v_parallax", parallax_supported),
     # апскейл видео — функция VeoNonStop; включённый у другого провайдера, он запирал 1080p/4K склейки
     ("video_upscale", lambda v: v.get("video_provider") == "veononstop" and not video_off(v)),
     ("inflight_mode", lambda v: v.get("video_mode") == "i2v" and not slideshow(v)),
@@ -478,7 +479,6 @@ CONDITION_LINKS = (
 #  • включили зависимый — главный включается сам;
 #  • выключили последний нужный зависимый — главный выключается (без него он ничего не делает).
 BOOL_LINKS = (
-    ("i2v_parallax", ("i2v_parallax_ai", "i2v_parallax_stock"), True, {"i2v_parallax_ai": True}),
     ("stock_enabled", ("stock_src_local", "stock_src_pexels", "stock_src_pixabay"), True,
      {"stock_src_pexels": True}),
     ("subtitles_enabled", ("subtitles_custom",), False, {}),

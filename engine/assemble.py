@@ -17,7 +17,6 @@ import subprocess
 import json
 import sys
 import os
-import glob as _glob
 import argparse
 import random
 from pathlib import Path
@@ -585,24 +584,18 @@ def _nvidia_present():
     return False
 
 
-def detect_gpu_encoder(force_amd=False):
+def detect_gpu_encoder():
     """Определяет доступный GPU энкодер (с реальной проверкой работоспособности).
 
     Приоритет: дискретная NVIDIA (h264_nvenc) > встроенная AMD Radeon (h264_amf) > CPU.
     На гибридных APU (Ryzen со встроенной Radeon + дискретная NVIDIA) h264_amf доступен
-    на слабой iGPU и падает на нагрузке — поэтому дискретную NVIDIA выбираем первой.
-    force_amd=True — ручной оверрайд: принудительно AMD (h264_amf), если он доступен."""
+    на слабой iGPU и падает на нагрузке — поэтому дискретную NVIDIA выбираем первой."""
     logger.debug("Определение доступного GPU энкодера")
     try:
         result = subprocess.run([FFMPEG, '-hide_banner', '-encoders'],
                               capture_output=True, text=True, encoding='utf-8', errors='replace', **SUBPROCESS_FLAGS)
         has_amf   = 'h264_amf'   in result.stdout
         has_nvenc = 'h264_nvenc' in result.stdout
-
-        # Ручной оверрайд: юзер явно просит AMD (например, nvenc глючит на его системе)
-        if force_amd and has_amf and _test_encoder('h264_amf'):
-            logger.info("force_amd: принудительно AMD GPU (h264_amf)")
-            return 'amd', 'h264_amf'
 
         # Дискретная NVIDIA приоритетнее встроенной Radeon. Гейт nvidia-smi отсекает
         # ложноположительный ffmpeg-тест на машинах без реальной NVIDIA-карты.
@@ -834,7 +827,7 @@ TRANSITION_STYLES = sorted(_FADE_NATIVE_COLORS) + sorted(_XFADE_STYLES)
 class _TransitionGraphBuilder:
     """Собирает filter_complex-граф для видео одного клипа: применяет fade_in/fade_out
     переходы (native fade или xfade-против-синтетического-цвета) поверх уже готовой цепочки
-    (после setpts/blur/scale/logo). Копит доп. входы (`-f lavfi -i color=...`) и filter-строки;
+    (после setpts/blur/scale). Копит доп. входы (`-f lavfi -i color=...`) и filter-строки;
     вызывающий код добавляет extra_inputs к cmd и filter_parts — к остальному filter_complex."""
 
     def __init__(self, next_input_index, fps):
@@ -1029,7 +1022,7 @@ def _normalize_still_image(input_file, work_dir, job_key=''):
 
 
 def _image_to_zoom_video(input_file, output_file, target_duration, encoder_type, codec, bitrate,
-                         logo_path=None, fps=60, keep_audio=False,
+                         fps=60, keep_audio=False,
                          upscale_1080=False, upscale_4k=False,
                          zoom_style='in-center', fade_in=False, fade_out=False, transition_duration=0.5,
                          static_no_motion=False, target_size=None):
@@ -1107,18 +1100,10 @@ def _image_to_zoom_video(input_file, output_file, target_duration, encoder_type,
         f"fps={fps}"
     )
 
-    if logo_path:
-        # Лого накладывается AS-IS (в исходных размерах PNG). Юзер сам решает
-        # какого размера ему нужно — 150×150 / 350×500 — ffmpeg не трогает.
-        _fparts = [f"[0:v]{zoom_filter}[v]", f"[v][1:v]overlay=W-w-4:H-h-4[zoomed]"]
-        input_args = ['-loop', '1', '-i', render_input, '-i', str(logo_path)] + audio_input_args
-        _audio_idx = 2
-        _next_idx = 3 if keep_audio else 2
-    else:
-        _fparts = [f"[0:v]{zoom_filter}[zoomed]"]
-        input_args = ['-loop', '1', '-i', render_input] + audio_input_args
-        _audio_idx = 1
-        _next_idx = 2 if keep_audio else 1
+    _fparts = [f"[0:v]{zoom_filter}[zoomed]"]
+    input_args = ['-loop', '1', '-i', render_input] + audio_input_args
+    _audio_idx = 1
+    _next_idx = 2 if keep_audio else 1
 
     # Dip-to-X переходы: клип сохраняет полную target_duration — native fade или xfade против
     # синтетического цветного клипа (wipe/slide/dissolve/...), время НЕ съедается. Без fade — no-op.
@@ -1210,7 +1195,7 @@ def _afade_filter_suffix(fade_in: bool, fade_out: bool, target_duration: float,
 
 
 def process_video(input_file, output_file, target_duration, encoder_type, codec, bitrate,
-                   logo_path=None, blur_borders=False, keep_audio=False, upscale_1080=False, fps=60,
+                   blur_borders=False, keep_audio=False, upscale_1080=False, fps=60,
                    is_chain_extend=False, upscale_4k=False,
                    zoom_style='in-center', fade_in=False, fade_out=False, transition_duration=0.5,
                    static_no_motion=False, target_size=None):
@@ -1230,7 +1215,7 @@ def process_video(input_file, output_file, target_duration, encoder_type, codec,
     if input_path.suffix.lower() in _IMAGE_EXTENSIONS:
         try:
             _image_to_zoom_video(input_file, output_file, target_duration,
-                                 encoder_type, codec, bitrate, logo_path, fps=fps,
+                                 encoder_type, codec, bitrate, fps=fps,
                                  keep_audio=keep_audio,
                                  upscale_1080=upscale_1080, upscale_4k=upscale_4k,
                                  zoom_style=zoom_style,
@@ -1320,7 +1305,7 @@ def process_video(input_file, output_file, target_duration, encoder_type, codec,
         else:
             audio_args = ['-an']
 
-        # Единая цепочка: setpts/blur/scale → [base], опц. overlay лого → [logoed], опц. dip-to-X переход.
+        # Единая цепочка: setpts/blur/scale → [base], опц. dip-to-X переход.
         # Chain extend: select='gt(n,N-1)' skips first N frames (fps-independent, configurable)
         if is_chain_extend:
             _n_thresh = _trim_frames - 1
@@ -1332,13 +1317,6 @@ def process_video(input_file, output_file, target_duration, encoder_type, codec,
         _next_idx = 1
         _fparts = [f"[0:v]{_base_chain}[base]"]
         _cur_label = "base"
-
-        if logo_path:
-            # Лого накладывается AS-IS (в исходных размерах PNG). Юзер сам решает размер.
-            input_args = input_args + ['-i', str(logo_path)]
-            _next_idx = 2
-            _fparts.append(f"[{_cur_label}][1:v]overlay=W-w-4:H-h-4[logoed]")
-            _cur_label = "logoed"
 
 
         # Dip-to-X переход на границе клипа (native fade или xfade против синтетического клипа).
@@ -1563,7 +1541,7 @@ def _iter_clip_still_fallbacks(clip_id, source_file):
 
 def _render_still_fallback(
     input_file, output_file, target_duration, encoder_type, codec, bitrate, *,
-    logo_path=None, fps=60, keep_audio=False,
+    fps=60, keep_audio=False,
     upscale_1080=False, upscale_4k=False, fade_in=False, fade_out=False,
     transition_duration=0.5, zoom_style='in-center',
     static_no_motion=False, target_size=None,
@@ -1572,7 +1550,7 @@ def _render_still_fallback(
         _remove_file_safely(output_file)
         _image_to_zoom_video(
             input_file, output_file, target_duration, encoder_type, codec, bitrate,
-            logo_path=logo_path, fps=fps, keep_audio=keep_audio,
+            fps=fps, keep_audio=keep_audio,
             upscale_1080=upscale_1080, upscale_4k=upscale_4k,
             fade_in=fade_in, fade_out=fade_out,
             transition_duration=transition_duration, zoom_style=zoom_style,
@@ -1612,7 +1590,7 @@ def _iter_neighbor_sources(clips, clip_idx, existing_files):
 
 def _render_neighbor_hold(
     source_file, output_file, target_duration, encoder_type, codec, bitrate, *,
-    use_last_frame, logo_path=None, fps=60, keep_audio=False,
+    use_last_frame, fps=60, keep_audio=False,
     upscale_1080=False, upscale_4k=False, fade_in=False, fade_out=False,
     transition_duration=0.5, target_size=None,
 ):
@@ -1621,7 +1599,7 @@ def _render_neighbor_hold(
     if source_path.suffix.lower() in _IMAGE_EXTENSIONS:
         return _render_still_fallback(
             source_file, output_file, target_duration, encoder_type, codec, bitrate,
-            logo_path=logo_path, fps=fps, keep_audio=keep_audio,
+            fps=fps, keep_audio=keep_audio,
             upscale_1080=upscale_1080, upscale_4k=upscale_4k,
             fade_in=fade_in, fade_out=fade_out,
             transition_duration=transition_duration,
@@ -1644,7 +1622,7 @@ def _render_neighbor_hold(
         subprocess.run(command, check=True, capture_output=True, **SUBPROCESS_FLAGS)
         return _render_still_fallback(
             str(frame_path), output_file, target_duration, encoder_type, codec, bitrate,
-            logo_path=logo_path, fps=fps, keep_audio=keep_audio,
+            fps=fps, keep_audio=keep_audio,
             upscale_1080=upscale_1080, upscale_4k=upscale_4k,
             fade_in=fade_in, fade_out=fade_out,
             transition_duration=transition_duration,
@@ -1658,58 +1636,43 @@ def _render_neighbor_hold(
         _remove_file_safely(frame_path)
 
 
-def group_concat(file_list, output_file, temp_dir, group_size=9999, sub_path=None, encoder_type='cpu', bitrate='10M', total_duration=None):
-    """ГРУППОВАЯ СКЛЕЙКА"""
-    logger.info("ЭТАП 5: ГРУППОВАЯ СКЛЕЙКА")
-    logger.info(f"Всего файлов: {len(file_list)}, размер группы: {group_size}")
+def group_concat(file_list, output_file, temp_dir, sub_path=None, encoder_type='cpu', bitrate='10M', total_duration=None):
+    """СКЛЕЙКА: все клипы одним проходом, затем (если есть) выжигание субтитров."""
+    logger.info("ЭТАП 5: СКЛЕЙКА")
+    logger.info(f"Всего файлов: {len(file_list)}")
 
-    print(f"\n🔗 ГРУППОВАЯ СКЛЕЙКА {len(file_list)} файлов...")
-    print(f"   💡 Размер группы: {group_size} файлов")
-
-    num_groups = (len(file_list) + group_size - 1) // group_size
-    print(f"   📊 Групп: {num_groups}")
+    print(f"\n🔗 СКЛЕЙКА {len(file_list)} файлов...")
     print()
 
-    chunk_files = []
     start_time = time.time()
 
-    print(f"📦 Этап 1: Склейка групп")
-    for group_idx in range(num_groups):
-        start_idx = group_idx * group_size
-        end_idx = min(start_idx + group_size, len(file_list))
-        group_files = file_list[start_idx:end_idx]
+    print(f"📦 Этап 1: Склейка клипов")
+    chunk_file = temp_dir / 'chunk_01.mp4'
+    concat_list = temp_dir / 'group_1.txt'
+    with open(concat_list, 'w', encoding='utf-8') as f:
+        for fpath in file_list:
+            # Escape ' in path for ffmpeg concat demuxer (breaks on apostrophes in project names)
+            _p = str(Path(fpath).absolute()).replace("'", r"'\''")
+            f.write(f"file '{_p}'\n")
 
-        chunk_file = temp_dir / f'chunk_{group_idx+1:02d}.mp4'
+    cmd = [FFMPEG, '-y', '-nostdin', '-f', 'concat', '-safe', '0',
+           '-i', str(concat_list), '-c', 'copy', '-reset_timestamps', '1', str(chunk_file)]
 
-        logger.info(f"Склейка группы {group_idx+1}/{num_groups}: файлы {start_idx+1}-{end_idx}")
+    group_start = time.time()
+    try:
+        # TTY (BAT) → реальный tqdm прогресс-бар; IS_PIPE (GUI) → простой текст
+        run_ffmpeg_with_progress(cmd, None, "Склейка")
 
-        concat_list = temp_dir / f'group_{group_idx+1}.txt'
-        with open(concat_list, 'w', encoding='utf-8') as f:
-            for fpath in group_files:
-                # Escape ' in path for ffmpeg concat demuxer (breaks on apostrophes in project names)
-                _p = str(Path(fpath).absolute()).replace("'", r"'\''")
-                f.write(f"file '{_p}'\n")
-
-        print(f"   Группа {group_idx+1}/{num_groups}: файлы {start_idx+1}-{end_idx} → chunk_{group_idx+1:02d}.mp4")
-
-        cmd = [FFMPEG, '-y', '-nostdin', '-f', 'concat', '-safe', '0',
-               '-i', str(concat_list), '-c', 'copy', '-reset_timestamps', '1', str(chunk_file)]
-
-        group_start = time.time()
-        try:
-            # TTY (BAT) → реальный tqdm прогресс-бар; IS_PIPE (GUI) → простой текст
-            run_ffmpeg_with_progress(cmd, None, f"Склейка {group_idx+1}/{num_groups}")
-
-            elapsed = time.time() - group_start
-            print(f"   ✅ Склейка группы {group_idx+1}/{num_groups} ({elapsed:.1f}с)")
-            chunk_files.append(str(chunk_file))
-            concat_list.unlink()
-            logger.info(f"Группа {group_idx+1} склеена за {elapsed:.1f}с")
-        except subprocess.CalledProcessError as e:
-            print(f"\n   ❌")
-            logger.error(f"Ошибка склейки группы {group_idx+1}: {e}")
-            logger.error(traceback.format_exc())
-            raise
+        elapsed = time.time() - group_start
+        print(f"   ✅ Склейка клипов ({elapsed:.1f}с)")
+        chunk_files = [str(chunk_file)]
+        concat_list.unlink()
+        logger.info(f"Клипы склеены за {elapsed:.1f}с")
+    except subprocess.CalledProcessError as e:
+        print(f"\n   ❌")
+        logger.error(f"Ошибка склейки клипов: {e}")
+        logger.error(traceback.format_exc())
+        raise
 
     print()
 
@@ -1973,65 +1936,21 @@ def run_ffmpeg_with_progress(cmd, total_duration, description="Processing"):
                 print(f"   [FFMPEG] {last_line}")
         raise subprocess.CalledProcessError(process.returncode, cmd)
 
-def ask_delete_temp_folder(temp_dir, no_cleanup=False):
-    """Спрашивает пользователя об удалении временной папки"""
-    
-    # Если --no-cleanup, просто оставляем папку без вопросов
-    if no_cleanup:
-        logger.info("--no-cleanup: temp папка сохранена")
-        print(f"\n🧹 Временная папка: {temp_dir}")
-        print(f"   💾 Размер: {sum(f.stat().st_size for f in temp_dir.rglob('*') if f.is_file()) / (1024*1024):.0f} MB")
-        print(f"   ✅ Папка сохранена (флаг --no-cleanup)")
-        return
-    
+def cleanup_temp_folder(temp_dir, no_cleanup=False):
+    """Удалить временную папку склейки; --no-cleanup («Хранить промежуточные файлы») — оставить."""
     print(f"\n🧹 Временная папка: {temp_dir}")
     print(f"   💾 Размер: {sum(f.stat().st_size for f in temp_dir.rglob('*') if f.is_file()) / (1024*1024):.0f} MB")
-
-    # Если stdin не интерактивный (IS_PIPE, subprocess, redirected) — не спрашиваем, удаляем автоматически
-    if not sys.stdin.isatty():
-        logger.info("stdin не TTY — удаляем temp папку автоматически")
-        try:
-            shutil.rmtree(temp_dir)
-            print(f"   ✅ Папка удалена (auto)")
-            logger.info("Временная папка удалена (auto, non-TTY)")
-        except Exception as e:
-            print(f"   ⚠️  Ошибка удаления: {e}")
+    if no_cleanup:
+        logger.info("--no-cleanup: temp папка сохранена")
+        print(f"   ✅ Папка сохранена (флаг --no-cleanup)")
         return
-
-    print()
-    while True:
-        try:
-            response = input("Удалить временную папку? (y/n): ").strip().lower()
-        except EOFError:
-            logger.info("stdin EOF — удаляем temp папку автоматически")
-            try:
-                shutil.rmtree(temp_dir)
-                print(f"\n   ✅ Папка удалена (auto, EOF)")
-                logger.info("Временная папка удалена (auto, EOF)")
-            except Exception as e:
-                print(f"\n   ⚠️  Ошибка удаления: {e}")
-            return
-        if response in ['y', 'yes', 'д', 'да']:
-            logger.info("Пользователь выбрал удалить temp папку")
-            try:
-                shutil.rmtree(temp_dir)
-                print("   ✅ Папка удалена")
-                logger.info("Временная папка удалена")
-            except Exception as e:
-                print(f"   ⚠️  Ошибка удаления: {e}")
-                logger.error(f"Ошибка удаления temp папки: {e}")
-            break
-        elif response in ['n', 'no', 'н', 'нет']:
-            logger.info("Пользователь выбрал оставить temp папку")
-            print(f"   ✅ Папка сохранена: {temp_dir.absolute()}")
-            break
-        elif response == '':
-            # Enter без ввода — не цикличим, считаем как 'n'
-            logger.info("Пустой ввод — temp папка сохранена")
-            print(f"   ✅ Папка сохранена")
-            break
-        else:
-            print("   ⚠️  Введите 'y' (удалить) или 'n' (оставить)")
+    try:
+        shutil.rmtree(temp_dir)
+        print(f"   ✅ Папка удалена")
+        logger.info("Временная папка удалена")
+    except Exception as e:
+        print(f"   ⚠️  Ошибка удаления: {e}")
+        logger.error(f"Ошибка удаления temp папки: {e}")
 
 # ============================================================================
 # MAIN
@@ -2049,37 +1968,24 @@ def main():
     parser = argparse.ArgumentParser(description='Групповая склейка - v6 OVERLAP GUARD')
     parser.add_argument('plan', help='Путь к montage_plan.json')
     parser.add_argument('-o', '--output', default='result.mp4', help='Выходной файл')
-    parser.add_argument('-a', '--audio', default=None, help='Аудио озвучка (по умолчанию ищется любой .wav/.mp3 файл)')
     parser.add_argument('-b', '--bitrate', default='10M', help='Битрейт видео')
-    parser.add_argument('-g', '--group-size', type=int, default=9999, help='Размер группы для склейки (по умолчанию 9999 = один проход)')
     parser.add_argument('-r', '--resolution', default=None, help='Разрешение (1080, 720) — опционально, для совместимости')
     parser.add_argument('--aspect', default=None, choices=['16:9', '9:16', '1:1'],
                         help='Формат ролика: 16:9 (default), 9:16 (вертикаль/shorts), 1:1. '
                              'Влияет на целевые разрешения (1080p: 1920x1080 / 1080x1920 / 1080x1080)')
-    parser.add_argument('--no-gpu', action='store_true', help='Использовать CPU вместо GPU')
-    parser.add_argument('--force-amd', action='store_true', help='Принудительно использовать AMD GPU')
-    parser.add_argument('--force-reprocess', action='store_true', help='Переобработать все файлы')
-    parser.add_argument('--logo', default=None, help='PNG лого для наложения (правый нижний угол). Если не указан — ищется logo.png в папке проекта')
-    parser.add_argument('--no-logo', action='store_true',
-                        help='Без логотипа, даже если в папке проекта лежит logo.png (в форме выбрано «без лого»)')
     parser.add_argument('--no-cleanup', action='store_true', help='Не удалять temp_processed после завершения')
-    parser.add_argument('--veo-audio-inline', action='store_true', help='Оставить VEO аудио прямо на видеоряде (для script-mode без нарации — итоговый concat будет со звуком VEO)')
     parser.add_argument('--keep-veo-sound', action='store_true',
                         help='Сохранить склеенную VEO-аудиодорожку (звук веогенераций всех клипов, '
                              'ретаймленный, длиной в видео) в папку retimed_sound/ рядом с итоговым видео. '
                              'Видео при этом собирается КАК ОБЫЧНО (с нарацией) — дорожка кладётся отдельно '
                              'для ручного наложения в редакторе (CapCut и т.п.).')
-    parser.add_argument('--subtitles', default=None, help='Путь к .ass файлу субтитров для выжигания. Используй "auto" для авто-поиска *.ass в папке проекта.')
+    parser.add_argument('--subtitles', default=None, help='Путь к .ass шаблону субтитров для выжигания')
     parser.add_argument('--fps', type=int, default=60, choices=[24, 25, 30, 50, 60],
                         help='FPS для зум-видео из изображений и freeze-frame (default=60)')
-    parser.add_argument('--usatayai-bridge-manifest', default=None,
-                        help='JSON manifest для финальной добивки Usataya Lentyayka. Если не задан, также читается USATAYAI_BRIDGE_MANIFEST.')
     parser.add_argument('--transitions', dest='transitions', action='store_true', default=None,
                         help='Переход между клипами (fade/wipe/dissolve/...): конец клипа гаснет, '
                              'следующий высветляется (каждый клип сохраняет полную длительность, '
                              'без потери времени на склейке)')
-    parser.add_argument('--no-transitions', dest='transitions', action='store_false',
-                        help='Отключить переходы')
     parser.add_argument('--transition-duration', type=float, default=0.5,
                         help='Длительность fade-in/fade-out перехода в секундах (default=0.5)')
     parser.add_argument('--transition-styles', default='fade',
@@ -2113,51 +2019,18 @@ def main():
     logger.info(f"  aspect: {TARGET_ASPECT}")
     logger.info(f"  plan: {args.plan}")
     logger.info(f"  output: {args.output}")
-    logger.info(f"  audio: {args.audio}")
     logger.info(f"  bitrate: {args.bitrate}")
-    logger.info(f"  group_size: {args.group_size}")
     logger.info(f"  resolution: {args.resolution}")
-    logger.info(f"  no_gpu: {args.no_gpu}")
-    logger.info(f"  force_amd: {args.force_amd}")
-    logger.info(f"  force_reprocess: {args.force_reprocess}")
-    logger.info(f"  logo: {args.logo}")
     logger.info(f"  no_cleanup: {args.no_cleanup}")
-    logger.info(f"  veo_audio_inline: {args.veo_audio_inline}")
     logger.info(f"  subtitles: {args.subtitles}")
-    logger.info(f"  usatayai_bridge_manifest: {args.usatayai_bridge_manifest or os.environ.get('USATAYAI_BRIDGE_MANIFEST') or ''}")
 
     print("="*80)
     print("[VIDEO] ГРУППОВАЯ СКЛЕЙКА - v6 OVERLAP GUARD")
     print("="*80)
     print(f"\n[LOG] Лог-файл: {log_file}")
 
-    # Авто-rename vid_img/ и generated/ в 3-значный формат перед склейкой.
-    # Источники генераций часто пишут файлы с длинными именами
-    # (banana_0001_Late Renaissance_...png, veo3_generation_abc123.mp4 и т.п.),
-    # склейка ожидает 001.mp4 / 001.png. rename_videos.py идемпотентен —
-    # повторный вызов на уже переименованных файлах ничего не делает.
-    try:
-        _proj_dir = Path(args.plan).resolve().parent
-        for _sub in ('vid_img', 'generated'):
-            _sd = _proj_dir / _sub
-            if not _sd.is_dir():
-                continue
-            print(f"\n[AUTO-RENAME] {_sub}/ → 3-digit format...")
-            try:
-                import sys as _sys
-                _agent_dir = (Path(__file__).resolve().parent / 'agent')
-                if str(_agent_dir) not in _sys.path:
-                    _sys.path.insert(0, str(_agent_dir))
-                from rename_videos import rename_videos as _rv
-                _ok, _err, _w = _rv(directory=_sd, dry_run=False, verbose=False, zero_pad=3)
-                print(f"  renamed OK={_ok}, errors={_err}, warnings={len(_w)}")
-            except Exception as _re:
-                print(f"  [WARN] auto-rename failed ({_re}) — продолжаем с тем что есть")
-    except Exception:
-        pass
-
     # Определение энкодера
-    encoder_type, codec = ('cpu', 'libx264') if args.no_gpu else detect_gpu_encoder(args.force_amd)
+    encoder_type, codec = detect_gpu_encoder()
 
     if encoder_type == 'nvidia':
         print("\n[OK] NVIDIA GPU - h264_nvenc")
@@ -2172,15 +2045,7 @@ def main():
     # Определение пути к .ass субтитрам (если переданы)
     _sub_path = None
     if args.subtitles:
-        if args.subtitles.lower() == 'auto':
-            _ass_files = _glob.glob('*.ass')
-            if _ass_files:
-                _sub_path = str(Path(_ass_files[0]).absolute())
-                print(f"[SUBTITLES] Auto-detected: {Path(_sub_path).name}")
-                logger.info(f"Subtitles auto-detected: {_sub_path}")
-            else:
-                logger.info("Subtitles: auto mode, no .ass file found in project folder")
-        elif os.path.exists(args.subtitles):
+        if os.path.exists(args.subtitles):
             _template_path = str(Path(args.subtitles).absolute())
             # Если передан .ass шаблон — ищем SRT в папке проекта и мержим
             _srt_candidates = [
@@ -2239,21 +2104,20 @@ def main():
     else:
         logger.info("Порядок клипов по startTime: OK")
 
-    # Поиск аудиофайла если не указан
-    audio_file = args.audio
-    if audio_file is None:
-        logger.debug(f"Audio auto-search in cwd: {Path('.').resolve()}")
-        all_audio = []
-        for ext in ['*.wav', '*.WAV', '*.mp3', '*.MP3', '*.Mp3',
-                    '*.flac', '*.FLAC', '*.m4a', '*.M4A', '*.aac', '*.AAC']:
-            found = [f for f in Path('.').glob(ext) if '_original_audio' not in f.name]
-            all_audio.extend(found)
-            if found and audio_file is None:
-                audio_file = str(found[0])
-        if all_audio:
-            logger.debug(f"Audio files found: {[f.name for f in all_audio]}")
-        else:
-            logger.debug(f"No audio files found. Files in cwd: {[f.name for f in Path('.').iterdir() if f.is_file()][:20]}")
+    # Поиск аудиофайла озвучки в папке проекта
+    audio_file = None
+    logger.debug(f"Audio auto-search in cwd: {Path('.').resolve()}")
+    all_audio = []
+    for ext in ['*.wav', '*.WAV', '*.mp3', '*.MP3', '*.Mp3',
+                '*.flac', '*.FLAC', '*.m4a', '*.M4A', '*.aac', '*.AAC']:
+        found = [f for f in Path('.').glob(ext) if '_original_audio' not in f.name]
+        all_audio.extend(found)
+        if found and audio_file is None:
+            audio_file = str(found[0])
+    if all_audio:
+        logger.debug(f"Audio files found: {[f.name for f in all_audio]}")
+    else:
+        logger.debug(f"No audio files found. Files in cwd: {[f.name for f in Path('.').iterdir() if f.is_file()][:20]}")
 
     # Вход-видео как источник нарации: если аудиофайла нет, но в папке проекта лежит
     # входной .mp4/.mov/... (юзер подал видео, не аудио) — берём его аудиодорожку как
@@ -2292,63 +2156,12 @@ def main():
                 logger.warning(f"Не удалось извлечь аудио из {_src_vid.name}: {_ve}")
 
     if audio_file is None or not os.path.exists(str(audio_file)):
-        if getattr(args, 'veo_audio_inline', False):
-            logger.warning("Нарация не найдена — veo-audio-inline режим: видео будет БЕЗ нарации, только VEO-звук")
-            print(f"\n⚠️  ВНИМАНИЕ: Аудиофайл нарации не найден в папке проекта!")
-            print(f"   cwd: {Path('.').resolve()}")
-            print(f"   Видео будет собрано БЕЗ нарации (только VEO-звук клипов)")
-            print(f"   Чтобы добавить нарацию — положите .mp3/.wav в папку проекта и перезапустите concat\n")
-            audio_file = None
-        else:
-            logger.error(f"Аудио файл не найден")
-            print(f"❌ Аудио файл не найден!")
-            print(f"   Положите .wav, .mp3, .flac, .m4a или .aac в папку проекта")
-            print(f"   Или укажите явно: -a имя_файла.wav")
-            sys.exit(1)
+        logger.error(f"Аудио файл не найден")
+        print(f"❌ Аудио файл не найден!")
+        print(f"   Положите .wav, .mp3, .flac, .m4a или .aac в папку проекта")
+        sys.exit(1)
 
     logger.info(f"Используемый аудиофайл: {audio_file}")
-
-    # Поиск лого для наложения (logo.png в текущей папке или --logo)
-    logo_path = None
-    if args.logo:
-        if os.path.exists(args.logo):
-            logo_path = Path(args.logo)
-            print(f"[INFO] Лого: {logo_path}")
-        else:
-            print(f"⚠️  Лого не найдено: {args.logo} — продолжаем без лого")
-    elif not args.no_logo:
-        auto_logo = Path('logo.png')
-        if auto_logo.exists():
-            logo_path = auto_logo
-            print(f"[INFO] Лого найдено: logo.png")
-    if logo_path:
-        logger.info(f"Лого overlay: {logo_path}")
-        # Runtime auto-trim: если в PNG есть прозрачные колонки/строки по краям,
-        # они визуально ничего не значат, но сбивают overlay=W-w-4:H-h-4 —
-        # ffmpeg кладёт в угол ВЕСЬ файл с padding'ом, а видимый контент висит
-        # в отступе = (прозрачная рамка + 4). Обрезаем alpha-bbox → сохраняем
-        # в tmp → подменяем logo_path. Для корректно свёрстанных логотипов
-        # (без мёртвых полей) bbox == размер файла → никаких изменений.
-        try:
-            from PIL import Image as _PILImage
-            import tempfile as _tempfile
-            _im = _PILImage.open(str(logo_path))
-            if _im.mode in ('RGBA', 'LA'):
-                _bbox = _im.getchannel('A').getbbox()
-                if _bbox and _bbox != (0, 0, _im.size[0], _im.size[1]):
-                    _trimmed = _im.crop(_bbox)
-                    _tmp = Path(_tempfile.gettempdir()) / f'_logo_trimmed_{os.getpid()}.png'
-                    _trimmed.save(str(_tmp))
-                    _pad_l, _pad_t = _bbox[0], _bbox[1]
-                    _pad_r = _im.size[0] - _bbox[2]
-                    _pad_b = _im.size[1] - _bbox[3]
-                    print(f"[LOGO] Обрезана прозрачная рамка: L={_pad_l} T={_pad_t} R={_pad_r} B={_pad_b} → {_bbox[2]-_bbox[0]}x{_bbox[3]-_bbox[1]}")
-                    logger.info(f"Logo trim: bbox={_bbox}, padding L/T/R/B={_pad_l}/{_pad_t}/{_pad_r}/{_pad_b}, saved to {_tmp}")
-                    logo_path = _tmp
-        except Exception as _e:
-            logger.warning(f"Auto-trim лого пропущен: {_e}")
-    else:
-        logger.info("Лого overlay: не используется")
 
     try:
         # ЭТАП 1: ВАЛИДАЦИЯ ПЛАНА
@@ -2447,7 +2260,7 @@ def main():
             # переходом от клипа без. При включённых переходах безопасно только полное переисполнение.
             logger.info("transitions включены — пропускаем кэш готовых файлов (переисполняем всё)")
             print(f"\n🎬 [TRANSITIONS] Переходы включены — переобрабатываем все клипы (кэш не применим)")
-        elif not args.force_reprocess:
+        else:
             print(f"\n🔍 Проверка существующих файлов...")
             _total_clips = len(corrected_clips)
             if IS_PIPE:
@@ -2463,8 +2276,7 @@ def main():
 
             # Кэш годен, только если готовый клип уже целевого размера.
             _need_check_1080p = True
-            _need_check_audio = (getattr(args, 'veo_audio_inline', False)
-                                 or getattr(args, 'keep_veo_sound', False))
+            _need_check_audio = bool(getattr(args, 'keep_veo_sound', False))
 
             def _probe_one(clip):
                 clip_id = clip['id']
@@ -2503,9 +2315,6 @@ def main():
 
             print(f"   ✅ Найдено готовых: {len(existing_files)}")
             print(f"   🔄 Требуют обработки: {len(corrected_clips) - len(existing_files)}")
-        else:
-            logger.info("Режим force_reprocess - все файлы будут переобработаны")
-            print(f"\n⚠️  Режим --force-reprocess: переобработка всех файлов")
 
         # ЭТАП 4: ОБРАБОТКА КЛИПОВ
         logger.info("ЭТАП 4: РЕТАЙМИНГ ФРАГМЕНТОВ")
@@ -2594,10 +2403,8 @@ def main():
                             args.static_infographics and clip.get('source') == 'infographic'
                         )
                         _clip_kwargs = dict(
-                            logo_path=logo_path,
                             blur_borders=False,
-                            keep_audio=(getattr(args, 'veo_audio_inline', False)
-                                        or getattr(args, 'keep_veo_sound', False)),
+                            keep_audio=bool(getattr(args, 'keep_veo_sound', False)),
                             upscale_1080=_per_clip_upscale,
                             upscale_4k=_per_clip_upscale_4k,
                             target_size=_target_size,
@@ -2625,10 +2432,9 @@ def main():
                                 )
                                 actual_dur = _render_still_fallback(
                                     _fallback_img, str(output_file), adjusted_target,
-                                    encoder_type, codec, args.bitrate, logo_path=logo_path,
+                                    encoder_type, codec, args.bitrate,
                                     fps=getattr(args, 'fps', 60),
-                                    keep_audio=(getattr(args, 'veo_audio_inline', False)
-                                                or getattr(args, 'keep_veo_sound', False)),
+                                    keep_audio=bool(getattr(args, 'keep_veo_sound', False)),
                                     upscale_1080=_per_clip_upscale,
                                     upscale_4k=_per_clip_upscale_4k,
                                     target_size=_target_size,
@@ -2651,10 +2457,9 @@ def main():
                                 actual_dur = _render_neighbor_hold(
                                     _neighbor_source, str(output_file), adjusted_target,
                                     encoder_type, codec, args.bitrate,
-                                    use_last_frame=_use_last_frame, logo_path=logo_path,
+                                    use_last_frame=_use_last_frame,
                                     fps=getattr(args, 'fps', 60),
-                                    keep_audio=(getattr(args, 'veo_audio_inline', False)
-                                                or getattr(args, 'keep_veo_sound', False)),
+                                    keep_audio=bool(getattr(args, 'keep_veo_sound', False)),
                                     upscale_1080=_per_clip_upscale,
                                     upscale_4k=_per_clip_upscale_4k,
                                     target_size=_target_size,
@@ -2705,7 +2510,7 @@ def main():
 
         # ЭТАП 5: ГРУППОВАЯ СКЛЕЙКА
         temp_video = temp_dir / 'concat_video.mp4'
-        group_concat(processed_files_ordered, temp_video, temp_dir, args.group_size, sub_path=_sub_path, encoder_type=encoder_type, bitrate=args.bitrate, total_duration=audio_duration)
+        group_concat(processed_files_ordered, temp_video, temp_dir, sub_path=_sub_path, encoder_type=encoder_type, bitrate=args.bitrate, total_duration=audio_duration)
 
         # ЭТАП 5.5: KEEP VEO SOUND — склеенная VEO-аудиодорожка в retimed_sound/
         # temp_video сейчас содержит ретаймленный VEO-звук всех клипов (клипы
@@ -2731,11 +2536,8 @@ def main():
                 logger.warning(f"Keep VEO sound: track extraction failed: {_veo_snd_err}")
 
         # ЭТАП 6: АВТОИСПРАВЛЕНИЕ ФИНАЛЬНОЙ СИНХРОНИЗАЦИИ
-        if audio_file is not None:
-            temp_video = fix_video_audio_sync(temp_video, audio_file, temp_dir,
-                                              encoder_type, codec, args.bitrate)
-        else:
-            logger.info("ЭТАП 6: пропуск (нет нарации, veo-audio-inline режим)")
+        temp_video = fix_video_audio_sync(temp_video, audio_file, temp_dir,
+                                          encoder_type, codec, args.bitrate)
 
         # ЭТАП 7: ИЗВЛЕЧЕНИЕ ОРИГИНАЛЬНОГО АУДИО
         logger.info("ЭТАП 7: ИЗВЛЕЧЕНИЕ ОРИГИНАЛЬНОГО АУДИО")
@@ -2751,68 +2553,40 @@ def main():
             logger.warning(f"Не удалось извлечь оригинальное аудио: {e}")
             print(f"   ⚠️  Не удалось")
 
-        # ЭТАП 8: ФИНАЛЬНЫЙ MUX / USATAYAI BRIDGE / ЗАМЕНА АУДИО
-        bridge_manifest = args.usatayai_bridge_manifest or os.environ.get('USATAYAI_BRIDGE_MANIFEST')
-        if bridge_manifest:
-            logger.info("ЭТАП 8: USATAYAI BRIDGE FINAL RENDER")
-            print(f"\n🧩 USATAYAI BRIDGE: финальная добивка через manifest...")
-            try:
-                from usatayai_bridge import run_bridge_if_requested
-                run_bridge_if_requested(
-                    bridge_manifest,
-                    str(temp_video),
-                    args.output,
-                    audio_file,
-                    bitrate=args.bitrate,
-                    fps=getattr(args, 'fps', 60),
-                    encoder_type=encoder_type,
-                    codec=codec,
-                )
-                logger.info(f"Финальный файл создан через USATAYAI bridge: {args.output}")
-            except Exception as e:
-                logger.error(f"USATAYAI bridge failed: {e}")
-                logger.error(traceback.format_exc())
-                raise
-        elif audio_file is not None:
-            logger.info("ЭТАП 8: ЗАМЕНА АУДИО НА ОЗВУЧКУ")
+        # ЭТАП 8: ЗАМЕНА АУДИО НА ОЗВУЧКУ
+        logger.info("ЭТАП 8: ЗАМЕНА АУДИО НА ОЗВУЧКУ")
 
-            print(f"\n🎵 Замена аудио на озвучку...")
-            pre_encoded_audio = temp_dir / 'narration_aac.m4a'
-            if IS_PIPE:
-                print(f"PROGRESS:0/2", flush=True)
-            print(f"   Шаг 1/2: Кодирование аудио WAV → AAC...")
-            cmd_aac = [FFMPEG, '-y', '-i', audio_file,
-                       '-c:a', 'aac', '-b:a', '192k', str(pre_encoded_audio)]
-            aac_duration = audio_duration if audio_duration else None
-            try:
-                run_ffmpeg_with_progress(cmd_aac, aac_duration, "AAC кодирование")
-                logger.info(f"Аудио предварительно закодировано")
-            except subprocess.CalledProcessError as e:
-                logger.error(f"Ошибка кодирования аудио: {e}")
-                raise
+        print(f"\n🎵 Замена аудио на озвучку...")
+        pre_encoded_audio = temp_dir / 'narration_aac.m4a'
+        if IS_PIPE:
+            print(f"PROGRESS:0/2", flush=True)
+        print(f"   Шаг 1/2: Кодирование аудио WAV → AAC...")
+        cmd_aac = [FFMPEG, '-y', '-i', audio_file,
+                   '-c:a', 'aac', '-b:a', '192k', str(pre_encoded_audio)]
+        aac_duration = audio_duration if audio_duration else None
+        try:
+            run_ffmpeg_with_progress(cmd_aac, aac_duration, "AAC кодирование")
+            logger.info(f"Аудио предварительно закодировано")
+        except subprocess.CalledProcessError as e:
+            logger.error(f"Ошибка кодирования аудио: {e}")
+            raise
 
-            print(f"   Шаг 2/2: Сборка видео + аудио (без перекодирования)...")
-            cmd_mux = [FFMPEG, '-y', '-i', str(temp_video), '-i', str(pre_encoded_audio),
-                       '-map', '0:v', '-map', '1:a', '-c:v', 'copy',
-                       '-c:a', 'copy', '-shortest', args.output]
+        print(f"   Шаг 2/2: Сборка видео + аудио (без перекодирования)...")
+        cmd_mux = [FFMPEG, '-y', '-i', str(temp_video), '-i', str(pre_encoded_audio),
+                   '-map', '0:v', '-map', '1:a', '-c:v', 'copy',
+                   '-c:a', 'copy', '-shortest', args.output]
 
-            run_ffmpeg_with_progress(cmd_mux, aac_duration, "Сборка")
-            logger.info(f"Финальный файл создан: {args.output}")
+        run_ffmpeg_with_progress(cmd_mux, aac_duration, "Сборка")
+        logger.info(f"Финальный файл создан: {args.output}")
 
-            try:
-                pre_encoded_audio.unlink()
-            except:
-                pass
-        else:
-            # veo-audio-inline без нарации: temp_video уже содержит ретаймленный VEO звук
-            logger.info("ЭТАП 8: пропуск замены аудио — копируем temp_video с VEO звуком в выходной файл")
-            print(f"\n[OK] VEO audio inline: сохраняем VEO звук в финальном видео...")
-            shutil.copy2(str(temp_video), args.output)
-            logger.info(f"Финальный файл создан (VEO audio): {args.output}")
+        try:
+            pre_encoded_audio.unlink()
+        except:
+            pass
 
         # ЭТАП 9: ОЧИСТКА
         logger.info("ЭТАП 9: ОЧИСТКА")
-        ask_delete_temp_folder(temp_dir, args.no_cleanup)
+        cleanup_temp_folder(temp_dir, args.no_cleanup)
 
         # ФИНАЛ
         print("\n" + "="*80)
@@ -2823,7 +2597,7 @@ def main():
         print(f"   • Битрейт: {args.bitrate}")
         print(f"   • Кодек: {codec} ({encoder_type.upper()})")
         print(f"\n🔊 Оригинальное аудио: {original_audio}")
-        print(f"🎵 Озвучка: {audio_file if audio_file else '(VEO audio inline — нарация не использовалась)'}")
+        print(f"🎵 Озвучка: {audio_file}")
         print(f"\n📝 Лог-файл: {log_file}")
         print("="*80)
 

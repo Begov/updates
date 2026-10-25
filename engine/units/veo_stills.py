@@ -4,9 +4,7 @@ VeoNonStop imggen — batch-генерация изображений
 Режимы:
   imagen       — Imagen 3.5 text-to-image
   banana       — Banana Pro text-to-image       (model: GEM_PIX_2)
-  banana_ref   — Banana Pro + style-reference   (model: GEM_PIX_2)
   banana2      — Banana 2 text-to-image         (model: NARWHAL)
-  banana2_ref  — Banana 2 + style-reference     (model: NARWHAL)
 
 Результат: generated/{id:03d}.png  (совместимо с i2v и Ken Burns)
 """
@@ -75,7 +73,6 @@ from veo_client import (
     VeoNonStopGenerationError,
     VeoNonStopRateLimitError,
     VeoNonStopTokenExpiredError,
-    _load_ref_images,
 )
 
 
@@ -365,7 +362,6 @@ def _try_generate(
     mode: str,
     output_path: Path,
     aspect_ratio: Optional[str] = None,
-    ref_images: Optional[List[Dict[str, str]]] = None,
     max_retries: int = 3,
     phase_label: str = "phase1",
     worker_id: int = 0,
@@ -419,7 +415,7 @@ def _try_generate(
                     output_path=str(output_path),
                     aspect_ratio=aspect_ratio,
                 )
-            elif mode in ('banana', 'banana_ref'):
+            elif mode == 'banana':
                 _sem = submit_sem if submit_sem is not None else _banana_submit_sem
                 _gen_result = _run_with_submit_slot(
                     _sem, worker_id, key_label,
@@ -428,13 +424,11 @@ def _try_generate(
                         output_path=str(output_path),
                         aspect_ratio=aspect_ratio,
                         num_images=1,
-                        reference_images=ref_images if mode == 'banana_ref' else None,
-                        use_all_ref_images=(config.VEONONSTOP_REF_MODE == 'use_all'),
                         model_key=banana_model_key,
                     ),
                     client=client, key_mp=key_mp, clip_id=clip_id,
                 )
-            elif mode in ('banana2', 'banana2_ref'):
+            elif mode == 'banana2':
                 _sem = submit_sem if submit_sem is not None else _banana_submit_sem
                 _gen_result = _run_with_submit_slot(
                     _sem, worker_id, key_label,
@@ -443,7 +437,6 @@ def _try_generate(
                         output_path=str(output_path),
                         aspect_ratio=aspect_ratio,
                         num_images=1,
-                        reference_images=ref_images if mode == 'banana2_ref' else None,
                         model_key=banana_model_key or 'NARWHAL',
                     ),
                     client=client, key_mp=key_mp, clip_id=clip_id,
@@ -686,50 +679,6 @@ def _try_generate(
     return result
 
 
-def _filter_refs_by_prompt_tokens(prompt: str, ref_images: Optional[List[Dict[str, Any]]]) -> Optional[List[Dict[str, Any]]]:
-    """Возвращает только те ref_images, чьё имя (stem без расширения) реально упомянуто
-    в промпте как токен [name]. Гарантирует что в Banana уходит ТОЛЬКО нужные refs
-    для конкретного клипа — иначе серверный парсер VeoNonStop иногда ошибается на
-    длинных промптах и берёт не тот ref.
-
-    Активируется только при VEONONSTOP_REF_MODE == 'name_match'. Для 'use_all' — no-op.
-    Если в промпте нет ни одного матчинг-токена — fallback к полному списку (старое поведение),
-    чтобы не сломать промпты без токенов.
-    Отключить можно env-флагом VEONONSTOP_PER_CLIP_REF_FILTER=0.
-    """
-    if not ref_images or not prompt:
-        return ref_images
-    if getattr(config, 'VEONONSTOP_REF_MODE', 'name_match') != 'name_match':
-        return ref_images
-    if os.getenv('VEONONSTOP_PER_CLIP_REF_FILTER', '1').lower() in ('0', 'false', 'no', 'off'):
-        return ref_images
-
-    # Парсим токены вида [drev_ref] и [drev_ref.png] из промпта.
-    tokens_in_prompt = {
-        t.lower()
-        for t in re.findall(r'\[([A-Za-z0-9_]+_ref(?:\.(?:png|jpg|jpeg|webp))?)\]', prompt, re.I)
-    }
-    if not tokens_in_prompt:
-        # Промпт без токенов — кадр окружения/предмета без персонажей.
-        # Refs не нужны: они только засорят style. Отдаём None → чистый text-to-image.
-        return None
-
-    filtered = []
-    for img in ref_images:
-        if isinstance(img, dict):
-            name = img.get('name', '') or img.get('path', '') or ''
-        else:
-            name = str(img)
-        path_name = Path(name).name.lower()
-        stem = Path(name).stem.lower()  # 'sael_ref.png' -> 'sael_ref'
-        if stem in tokens_in_prompt or path_name in tokens_in_prompt:
-            filtered.append(img)
-
-    # Токены в промпте есть, но имена refs с ними не совпали (rare случай — например
-    # автор промпта ошибся в имени токена). Возвращаем None — без refs, не сбиваем по чужим.
-    return filtered if filtered else None
-
-
 def _generate_single_image(
     client: VeoNonStopClient,
     clip_id: int,
@@ -737,7 +686,6 @@ def _generate_single_image(
     mode: str,
     output_dir: Path,
     aspect_ratio: Optional[str] = None,
-    ref_images: Optional[List[Dict[str, str]]] = None,
     max_retries: int = 3,
     clients_cfg=None,   # if provided: dual-key worker-assignment overrides client
     ok_run: Optional[dict] = None,
@@ -805,7 +753,7 @@ def _generate_single_image(
     # поймал ALL_COOKIES_EXHAUSTED_FOR_MODEL → пробуем следующую модель этим же
     # клипом (ключ менять смысла нет — пул общий у сервиса).
     _model_now = banana_model_key or (
-        'NARWHAL' if mode in ('banana2', 'banana2_ref')
+        'NARWHAL' if mode == 'banana2'
         else getattr(config, 'VEONONSTOP_BANANA_MODEL', 'GEM_PIX_2'))
     _models_to_try = [_model_now] + [m for m in _banana_model_chain() if m != _model_now]
     _pool_dead: List[str] = []
@@ -819,7 +767,7 @@ def _generate_single_image(
             logging.warning(f"Clip #{clip_id}: model pool {_pool_dead} empty — trying {_model}")
         phase1 = _try_generate(
             client, clip_id, prompt, mode, output_path,
-            aspect_ratio=aspect_ratio, ref_images=ref_images,
+            aspect_ratio=aspect_ratio,
             max_retries=max_retries, phase_label=_label, worker_id=worker_id,
             submit_sem=_submit_sem, ok_run=ok_run, upscale_resolution=upscale_resolution,
             key_label=_key_label, key_mp=_key_mp, banana_model_key=_model,
@@ -877,7 +825,7 @@ def _generate_single_image(
     # ── Фаза 2: переписанный промпт ──
     phase2 = _try_generate(
         client, clip_id, new_prompt, mode, output_path,
-        aspect_ratio=aspect_ratio, ref_images=ref_images,
+        aspect_ratio=aspect_ratio,
         max_retries=max_retries, phase_label="phase2", worker_id=worker_id,
         submit_sem=_submit_sem, ok_run=ok_run, upscale_resolution=upscale_resolution,
         key_label=_key_label, key_mp=_key_mp, banana_model_key=banana_model_key,
@@ -911,10 +859,6 @@ def generate_all_images(
     max_parallel: Optional[int] = None,
     clip_ids: Optional[List[int]] = None,
     aspect_ratio: Optional[str] = None,
-    ref_dir: Optional[str] = None,
-    silent: bool = False,
-    preflight: bool = True,
-    max_cycles: Optional[int] = None,
     active_keys: Optional[List[int]] = None,
     upscale_resolution: Optional[str] = None,
     include_infographics: bool = False,
@@ -932,15 +876,14 @@ def generate_all_images(
                         в провайдера основных картинок.
         client_options: модель/размер/качество этого провайдера ({'model', 'size', 'quality'}).
         project_dir:    Путь к папке проекта
-        mode:           'imagen' | 'banana' | 'banana_ref' | 'banana2' | 'banana2_ref'
+        mode:           'imagen' | 'banana' | 'banana2'
         max_parallel:   Макс. параллельных задач
         clip_ids:       Список ID клипов (если None — все из промптов)
         aspect_ratio:   Соотношение сторон
-        ref_dir:        Папка с style-reference (для banana_ref). Если None — PROJECT/ref/
-        silent:         Авто-режим (без интерактивных вопросов):
-                        авто-циклы (VEONONSTOP_MAX_SILENT_CYCLES) → остаток
-                        уходит в добор перед склейкой
         active_keys:    Список 1-based индексов ключей [1], [1,2], [1,2,3,4] и т.д.
+
+    Упавшие кадры повторяются до VEONONSTOP_MAX_SILENT_CYCLES циклов, остаток
+    уходит в добор перед склейкой.
 
     Returns:
         Сводка генерации
@@ -1056,24 +999,6 @@ def generate_all_images(
     _provider = (client_provider or os.environ.get('BEGO_IMAGE_PROVIDER', '') or 'veononstop').strip().lower()
     _client_opts = dict(client_options or {})
 
-    # Vertex, CheapVibeCode и VARAG генерируют картинки только по тексту: режим с рефами сводим к обычному
-    if _provider in ('vertex', 'cheapvibe', 'varag') and mode in ('banana_ref', 'banana2_ref'):
-        logging.info("Свой клиент картинок: референсы не используются — режим %s заменён на banana", mode)
-        mode = 'banana'
-
-    # Загрузка style-reference для banana_ref / banana2_ref
-    ref_images = None
-    if mode in ('banana_ref', 'banana2_ref'):
-        effective_ref_dir = ref_dir or str(project_path / 'ref')
-        ref_images = _load_ref_images(effective_ref_dir)
-        if not ref_images:
-            raise FileNotFoundError(
-                f"Mode is {mode} but no reference images found in: {effective_ref_dir}\n"
-                f"Add images to project/ref/ or switch to banana/imagen mode."
-            )
-        else:
-            print(f"  Style references: {len(ref_images)} images from {effective_ref_dir}")
-
     # Пропуск уже существующих (.png, .jpeg, .jpg, .webp)
     skipped = []
     for cid in list(all_prompts.keys()):
@@ -1187,263 +1112,6 @@ def generate_all_images(
     print("=" * 60)
 
     # ------------------------------------------------------------------
-    # 3b. Предполётная проверка рефов для banana_ref (Preflight)
-    # ------------------------------------------------------------------
-    if mode in ('banana_ref', 'banana2_ref') and ref_images and preflight and config.REF_PREFLIGHT and config.REMIX_AVAILABLE:
-        import tempfile, os as _os
-
-        _pf_aspect = aspect_ratio or config.VEONONSTOP_ASPECT_RATIO
-        # Берём реальный промпт из проекта — он точнее ловит блокировки, чем абстрактный тест
-        _pf_prompt = next(iter(all_prompts.values()), "abstract cinematic background, no people")
-        _pf_test_num = [0]   # счётчик тестов для прогресса
-
-        _PF_NET_KEYWORDS = ['connection', 'reset', 'aborted', 'timeout', 'refused', 'network', 'socket', 'recaptcha']
-        _PF_RATELIMIT_KEYWORDS = ['429', 'rate limit', 'too many requests']
-
-        def _is_network_error(err_str: str) -> bool:
-            low = err_str.lower()
-            return any(kw in low for kw in _PF_NET_KEYWORDS)
-
-        def _is_ratelimit_error(err_str: str) -> bool:
-            low = err_str.lower()
-            return any(kw in low for kw in _PF_RATELIMIT_KEYWORDS)
-
-        def _banana_ref_ok(refs_subset, label='', _retry_on_net=5, _retry_on_ratelimit=3):
-            """
-            Тест подмножества рефов. True=OK, False=цензура.
-            Сетевые ошибки (ConnectionReset, timeout и т.п.) ретраим до _retry_on_net раз.
-            Rate limit (429) ретраим до _retry_on_ratelimit раз — если все исчерпаны,
-            шлём рефы воркерам без проверки (return True).
-            """
-            if not refs_subset:
-                return True
-            _pf_test_num[0] += 1
-            names = ', '.join(r.get('name', '?') for r in refs_subset)
-            tag = f"[{_pf_test_num[0]}]" if not label else f"[{_pf_test_num[0]}] {label}"
-            desc = f"  [PREFLIGHT] {tag} {len(refs_subset)} ref(s)"
-
-            net_errors = []
-            _ratelimit_attempts = 0
-
-            for attempt in range(1, _retry_on_net + 2):  # +2: initial + retries
-                _exc: list = [None]
-                _t0 = [time.time()]
-
-                try:
-                    with tempfile.NamedTemporaryFile(suffix='.png', delete=False) as tmp:
-                        tmp_path = tmp.name
-                except Exception:
-                    return True
-
-                _pf_client = clients_cfg[0]['client']
-
-                def _run():
-                    try:
-                        _pf_client.generate_banana(
-                            _pf_prompt,
-                            output_path=tmp_path,
-                            aspect_ratio=_pf_aspect,
-                            reference_images=refs_subset,
-                        )
-                    except Exception as e:
-                        _exc[0] = e
-                    finally:
-                        if _os.path.exists(tmp_path):
-                            try:
-                                _os.unlink(tmp_path)
-                            except Exception:
-                                pass
-
-                retry_label = desc if attempt == 1 else f"{desc} [retry {attempt - 1}/{_retry_on_net}]"
-                t = threading.Thread(target=_run, daemon=True)
-                t.start()
-                _last_hb = time.time()
-                print(f"  [PREFLIGHT] {tag} running... (timeout 300s)", flush=True)
-                with tqdm(total=150, desc=retry_label, unit="s",
-                          bar_format="{desc}: {bar}| {n:.0f}/{total}s", leave=False) as pbar:
-                    while t.is_alive():
-                        # Hard Stop / shutdown — прервать preflight немедленно
-                        if _shutdown_event.is_set():
-                            logging.warning("PREFLIGHT: shutdown signal — aborting")
-                            print(f"  [PREFLIGHT] {tag}: aborted by shutdown signal", flush=True)
-                            return True  # не блокируем дальнейший пайплайн
-                        time.sleep(1)
-                        pbar.update(1)
-                        # Heartbeat-print каждые 15с: tqdm использует \r, LogRedirector в GUI
-                        # буферизует до \n. Без этого GUI выглядит зависшим на 5 минут.
-                        if time.time() - _last_hb >= 15:
-                            _el = int(time.time() - _t0[0])
-                            print(f"  [PREFLIGHT] {tag} still running... ({_el}s elapsed)", flush=True)
-                            _last_hb = time.time()
-                t.join()
-
-                elapsed = int(time.time() - _t0[0])
-
-                if _exc[0] is None:
-                    print(f"  {_GREEN}[PREFLIGHT]{_RESET} {tag} {len(refs_subset)} ref(s): {names}  → OK ({elapsed}s)", flush=True)
-                    logging.info(f"PREFLIGHT [{tag}]: OK — {names}")
-                    return True
-
-                err_str = str(_exc[0])
-                blocked = _is_censorship_error(err_str)
-
-                # Если уже видели 429 — сервер перегружен, не доверяем "invalid argument" как цензуре
-                if blocked and _ratelimit_attempts > 0:
-                    print(f"  {_YELLOW}[PREFLIGHT]{_RESET} {tag}: blocked-like error after rate limit — assuming server overload, skipping preflight", flush=True)
-                    logging.warning(f"PREFLIGHT [{tag}]: blocked-like after rate limit ({_exc[0]}) — assuming OK (server overload)")
-                    return True
-
-                if blocked:
-                    print(f"  {_RED}[PREFLIGHT]{_RESET} {tag} {len(refs_subset)} ref(s): {names}  → BLOCKED ({elapsed}s)", flush=True)
-                    logging.warning(f"PREFLIGHT [{tag}]: BLOCKED — {_exc[0]}")
-                    return False  # censorship confirmed, no retry
-
-                if _is_network_error(err_str):
-                    net_errors.append(err_str)
-                    print(f"  {_YELLOW}[PREFLIGHT]{_RESET} {tag}: network error (attempt {attempt}) — {err_str[:80]}", flush=True)
-                    logging.warning(f"PREFLIGHT [{tag}] attempt {attempt}: network error — {_exc[0]}")
-                    if attempt <= _retry_on_net:
-                        wait = 15 * attempt
-                        print(f"  {_YELLOW}[PREFLIGHT]{_RESET} Waiting {wait}s before retry...", flush=True)
-                        # Interruptible sleep — проверяем shutdown каждую секунду
-                        for _ in range(wait):
-                            if _shutdown_event.is_set():
-                                print(f"  [PREFLIGHT] {tag}: aborted during retry wait", flush=True)
-                                return True
-                            time.sleep(1)
-                        continue
-                    # All retries exhausted — proceed with warning, cannot determine ref safety
-                    logging.warning(
-                        f"PREFLIGHT [{tag}]: all {_retry_on_net + 1} network retries exhausted — "
-                        "assuming OK, cannot confirm ref safety (network issue)"
-                    )
-                    print(
-                        f"  {_YELLOW}[PREFLIGHT]{_RESET} {tag}: network retries exhausted — "
-                        f"assuming OK (cannot confirm due to connection issues)", flush=True
-                    )
-                    return True
-
-                # Rate limit (429) — retry up to _retry_on_ratelimit times, then assume OK
-                if _is_ratelimit_error(err_str):
-                    _ratelimit_attempts += 1
-                    print(f"  {_YELLOW}[PREFLIGHT]{_RESET} {tag}: rate limit 429 (attempt {_ratelimit_attempts}/{_retry_on_ratelimit}) — {err_str[:60]}", flush=True)
-                    logging.warning(f"PREFLIGHT [{tag}] rate limit attempt {_ratelimit_attempts}: {_exc[0]}")
-                    if _ratelimit_attempts < _retry_on_ratelimit:
-                        wait = 30 * _ratelimit_attempts
-                        print(f"  {_YELLOW}[PREFLIGHT]{_RESET} Waiting {wait}s before retry...", flush=True)
-                        for _ in range(wait):
-                            if _shutdown_event.is_set():
-                                print(f"  [PREFLIGHT] {tag}: aborted during rate-limit wait", flush=True)
-                                return True
-                            time.sleep(1)
-                        continue
-                    # All rate limit retries exhausted — proceed without preflight
-                    print(f"  {_YELLOW}[PREFLIGHT]{_RESET} {tag}: rate limit retries exhausted — sending refs to workers without preflight check", flush=True)
-                    logging.warning(f"PREFLIGHT [{tag}]: rate limit exhausted after {_ratelimit_attempts} retries — assuming OK, skipping preflight")
-                    return True
-
-                # Other non-censorship, non-network error
-                print(f"  {_YELLOW}[PREFLIGHT]{_RESET} {tag} {len(refs_subset)} ref(s): {names}  → error ({elapsed}s): {err_str[:80]}", flush=True)
-                logging.warning(f"PREFLIGHT [{tag}]: non-censorship error — {_exc[0]}")
-                if len(refs_subset) == 1:
-                    # Single ref with any non-network 500 → treat as blocked;
-                    # API sometimes returns truncated error instead of full "invalid argument"
-                    logging.warning(f"PREFLIGHT [{tag}]: single ref non-network error — treating as BLOCKED for safety")
-                    return False
-                return True
-
-        print(f"\n{'─'*60}")
-        print(f"  {_YELLOW}[PREFLIGHT]{_RESET} Testing {len(ref_images)} banana_ref reference(s)...")
-        print(f"{'─'*60}", flush=True)
-        logging.info(f"PREFLIGHT banana_ref: testing {len(ref_images)} refs")
-
-        if not _banana_ref_ok(ref_images, label='ALL'):
-            print(f"\n  {_RED}[PREFLIGHT]{_RESET} BLOCKED — binary search for bad ref(s)...")
-            logging.warning("PREFLIGHT banana_ref: BLOCKED — isolating via binary search")
-
-            def _isolate_banana(refs_list, offset=0):
-                if len(refs_list) == 0:
-                    return []
-                if len(refs_list) == 1:
-                    lbl = f"single: {refs_list[0].get('name', '?')}"
-                    return [offset] if not _banana_ref_ok(refs_list, label=lbl) else []
-                mid = len(refs_list) // 2
-                bad = []
-                if not _banana_ref_ok(refs_list[:mid], label=f"left {offset+1}–{offset+mid}"):
-                    bad.extend(_isolate_banana(refs_list[:mid], offset))
-                if not _banana_ref_ok(refs_list[mid:], label=f"right {offset+mid+1}–{offset+len(refs_list)}"):
-                    bad.extend(_isolate_banana(refs_list[mid:], offset + mid))
-                return bad
-
-            # Ремикс через remix engine (REMIX_ENGINE) — до 2 раундов: бинарный поиск → ремикс → ретест
-            from ref_remixer import remix_ref
-            effective_ref_dir_path = Path(effective_ref_dir)
-
-            for _remix_round in range(1, 3):
-                _rnd_sfx = f" (round {_remix_round})" if _remix_round > 1 else ""
-                bad_idxs = _isolate_banana(ref_images)
-                bad_names = [ref_images[i].get('name', f'ref_{i}') for i in bad_idxs]
-                print(f"\n  {_RED}[PREFLIGHT]{_RESET} Bad refs identified{_rnd_sfx}: {bad_names}")
-                logging.warning(f"PREFLIGHT banana_ref{_rnd_sfx}: bad refs: {bad_names}")
-
-                if not bad_idxs:
-                    # Binary search found no bad refs — initial ALL failure was transient (reCAPTCHA, fluke).
-                    print(f"  {_GREEN}[PREFLIGHT]{_RESET} No bad refs found individually — transient error. Continuing with original refs.")
-                    logging.info("PREFLIGHT banana_ref: bad_idxs empty — transient error in ALL test, continuing")
-                    break
-
-                remixed_any = False
-                for idx in bad_idxs:
-                    ref_name = ref_images[idx].get('name', '')
-                    orig_file = None
-                    for ext in ('.jpg', '.jpeg', '.png', '.webp'):
-                        candidate = effective_ref_dir_path / (ref_name + ext)
-                        if candidate.exists():
-                            orig_file = candidate
-                            break
-                    if orig_file is None:
-                        logging.warning(f"PREFLIGHT: could not find file for ref '{ref_name}'")
-                        print(f"  {_YELLOW}[PREFLIGHT]{_RESET} File not found for ref '{ref_name}' — skipping remix")
-                        continue
-                    try:
-                        remix_ref(str(orig_file), str(orig_file))
-                        remixed_any = True
-                        logging.info(f"PREFLIGHT banana_ref{_rnd_sfx}: remixed {orig_file.name}")
-                    except Exception as e:
-                        logging.error(f"PREFLIGHT banana_ref{_rnd_sfx}: remix failed for {orig_file.name}: {e}")
-                        print(f"  {_RED}[PREFLIGHT]{_RESET} Remix failed for {orig_file.name}: {e}")
-
-                if not remixed_any:
-                    logging.error("PREFLIGHT banana_ref: no refs could be remixed (remix engine unavailable?) — stopping")
-                    raise RuntimeError(
-                        "PREFLIGHT FAILED: reference images are blocked and remix engine is unavailable.\n"
-                        "Generation stopped — without refs the character will not match.\n"
-                        "Fix: check the remixer (REMIX_ENGINE) settings, replace blocked ref images, or switch to banana/imagen mode."
-                    )
-
-                retest_label = f"ALL (remixed r{_remix_round})"
-                print(f"\n  {_YELLOW}[PREFLIGHT]{_RESET} Re-testing with remixed refs{_rnd_sfx}...")
-                ref_images = _load_ref_images(effective_ref_dir)
-                if _banana_ref_ok(ref_images, label=retest_label):
-                    print(f"  {_GREEN}[PREFLIGHT]{_RESET} OK after remix{_rnd_sfx} — continuing with remixed refs")
-                    logging.info(f"PREFLIGHT banana_ref: OK after remix{_rnd_sfx}")
-                    break
-                elif _remix_round < 2:
-                    logging.warning(f"PREFLIGHT: still blocked after round {_remix_round} — starting round {_remix_round + 1} binary search")
-                    print(f"\n  {_RED}[PREFLIGHT]{_RESET} Still blocked after round {_remix_round} — starting round {_remix_round + 1} binary search...")
-                else:
-                    logging.error("PREFLIGHT banana_ref: still blocked after 2 remix rounds — stopping")
-                    raise RuntimeError(
-                        "PREFLIGHT FAILED: reference images are blocked by censorship even after 2 remix rounds.\n"
-                        "Generation stopped — without refs the character will not match.\n"
-                        "Fix: replace blocked ref images manually, or switch to banana/imagen mode."
-                    )
-        else:
-            pass  # OK — уже распечатано в _banana_ref_ok
-
-        print(f"{'─'*60}\n", flush=True)
-
-    # ------------------------------------------------------------------
     # 4. Генерация с retry-loop
     # ------------------------------------------------------------------
     accumulated_ok: Dict[int, Dict] = {}
@@ -1478,7 +1146,7 @@ def generate_all_images(
         # Семафор на одновременные banana-запросы (single-key: глобальный; multi-key: per-cfg)
         global _banana_submit_sem
         _multi_key = len(clients_cfg) > 1
-        if not _multi_key and mode in ('banana', 'banana_ref', 'banana2', 'banana2_ref'):
+        if not _multi_key and mode in ('banana', 'banana2'):
             _banana_submit_sem = clients_cfg[0]['sem']
         else:
             _banana_submit_sem = None
@@ -1491,7 +1159,6 @@ def generate_all_images(
             futures = {}
             for cid in cycle_ids:
                 _clip_prompt = pending_prompts[cid]
-                _clip_refs = _filter_refs_by_prompt_tokens(_clip_prompt, ref_images)
                 future = executor.submit(
                     _generate_single_image,
                     client=clients_cfg[0]['client'],
@@ -1500,7 +1167,6 @@ def generate_all_images(
                     mode=mode,
                     output_dir=output_dir,
                     aspect_ratio=aspect_ratio,
-                    ref_images=_clip_refs,
                     clients_cfg=_clients_cfg_arg,
                     ok_run=_ok_run,
                     upscale_resolution=upscale_resolution,
@@ -1508,10 +1174,10 @@ def generate_all_images(
                 )
                 futures[future] = cid
 
-            # Спиннер пока воркеры загружают рефы и стартуют (до первого completed)
+            # Спиннер пока воркеры стартуют (до первого completed)
             _spinner_stop = threading.Event()
             _is_tty = sys.stdout.isatty()
-            label = "  [Uploading refs to workers]" if mode == 'banana_ref' else "  [Submitting tasks to workers]"
+            label = "  [Submitting tasks to workers]"
             if not _is_tty:
                 print(f"{label}...", flush=True)
             def _run_spinner():
@@ -1681,79 +1347,16 @@ def generate_all_images(
                           f"(VEONONSTOP_QUOTA_FALLBACK_T2V=off)")
             break
 
-        # ── Silent mode: авто-ретрай ──────────────────────────────
-        if silent:
-            if max_cycles is not None:
-                # Limited-cycles mode: не больше max_cycles циклов
-                if cycle_num < max_cycles:
-                    print(f"\n  {_YELLOW}[SILENT]{_RESET} {len(failed_ids)} images failed, auto-retry ({cycle_num + 1}/{max_cycles})...")
-                    logging.info(f"Silent max_cycles={max_cycles}: {len(failed_ids)} failed after cycle {cycle_num}, retrying")
-                    continue
-                else:
-                    print(f"\n  {_YELLOW}[SILENT]{_RESET} {len(failed_ids)} images failed after {cycle_num} cycle(s).")
-                    logging.info(f"Silent max_cycles={max_cycles}: stopping after {cycle_num} cycle(s), {len(failed_ids)} still failed")
-                    break
-            elif cycle_num < config.VEONONSTOP_MAX_SILENT_CYCLES:
-                # Авто-ретрай: до N циклов VeoNonStop
-                _sc = config.VEONONSTOP_MAX_SILENT_CYCLES
-                print(f"\n  {_YELLOW}[SILENT]{_RESET} {len(failed_ids)} images failed, auto-retrying (cycle {cycle_num + 1}/{_sc})...")
-                logging.info(f"Silent mode: {len(failed_ids)} failed after cycle {cycle_num}, auto-retrying ({cycle_num + 1}/{_sc})")
-                continue
-            else:
-                # Циклы VeoNonStop кончились — остаток доберёт Pre-concat fallback перед склейкой.
-                print(f"\n  {_YELLOW}[SILENT]{_RESET} {len(failed_ids)} images still failed after {cycle_num} cycles.")
-                logging.info(f"Silent mode: {len(failed_ids)} failed after {cycle_num} cycles, stopping")
-                break
-
-        # ── Interactive mode: спрашиваем юзера ────────────────────
-        print("\n" + "=" * 60)
-        print(f"  {_RED}MISSING IMAGES ({len(failed_ids)} total):{_RESET}")
-        for cid in failed_ids:
-            last_r = next((r for r in reversed(cycle_results) if r['id'] == cid), None)
-            err = (last_r.get('error', '') if last_r else '')[:80]
-            prompt_short = pending_prompts.get(cid, '')[:90].replace('\n', ' ')
-            print(f"  #{cid:03d}: {prompt_short}")
-            if err:
-                print(f"         err: {err}")
-        print("=" * 60)
-
-        print(f"\n  {_YELLOW}What would you like to do?{_RESET}")
-        print(f"    [1] Retry missing images ({len(failed_ids)})")
-        print(f"    [2] Finish — skip failed")
-        print(f"    [3] Edit prompt manually and retry")
-        print()
-
-        while True:
-            choice = input("  Select [1/2/3]: ").strip()
-            if choice in ('1', '2', '3'):
-                break
-            print("  Enter 1, 2 or 3")
-
-        if choice == '2':
-            failed_ids = []
-            break
-
-        if choice == '3':
-            # Ручной ввод промпта для каждого пропущенного клипа
-            for cid in list(failed_ids):
-                old_prompt = pending_prompts.get(cid, '')
-                print(f"\n  {_YELLOW}--- Clip #{cid:03d} ---{_RESET}")
-                print(f"  Current prompt:")
-                print(f"    {old_prompt[:200]}")
-                print()
-                new_text = input("  New prompt (Enter = keep current, 's' = skip this clip): ").strip()
-                if new_text.lower() == 's':
-                    failed_ids.remove(cid)
-                    pending_prompts.pop(cid, None)
-                    print(f"  #{cid:03d} skipped")
-                elif new_text:
-                    pending_prompts[cid] = new_text
-                    print(f"  #{cid:03d} prompt updated")
-                else:
-                    print(f"  #{cid:03d} keeping current prompt")
-
-        if not failed_ids:
-            break
+        # ── Авто-ретрай: до N циклов VeoNonStop («Циклов» в «Конвейере») ──
+        if cycle_num < config.VEONONSTOP_MAX_SILENT_CYCLES:
+            _sc = config.VEONONSTOP_MAX_SILENT_CYCLES
+            print(f"\n  {_YELLOW}[SILENT]{_RESET} {len(failed_ids)} images failed, auto-retrying (cycle {cycle_num + 1}/{_sc})...")
+            logging.info(f"Silent mode: {len(failed_ids)} failed after cycle {cycle_num}, auto-retrying ({cycle_num + 1}/{_sc})")
+            continue
+        # Циклы VeoNonStop кончились — остаток доберёт Pre-concat fallback перед склейкой.
+        print(f"\n  {_YELLOW}[SILENT]{_RESET} {len(failed_ids)} images still failed after {cycle_num} cycles.")
+        logging.info(f"Silent mode: {len(failed_ids)} failed after {cycle_num} cycles, stopping")
+        break
 
     # ------------------------------------------------------------------
     # 5. Итоги

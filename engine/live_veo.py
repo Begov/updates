@@ -34,6 +34,7 @@ import units.veo_motion as _vv
 IMAGE_EXTENSIONS = {'.png', '.jpg', '.jpeg', '.webp'}
 MIN_FILE_SIZE    = 5_000   # bytes
 FILE_STABLE_SECS = 3       # seconds without modification = file complete
+POLL_SECONDS     = 15      # пауза между проверками generated/
 
 _YELLOW = '\033[33m'
 _GREEN  = '\033[32m'
@@ -90,11 +91,9 @@ def _init_client(api_key: Optional[str], max_parallel: int, label: str, no_cance
 
 def main():
     parser = argparse.ArgumentParser(description='Watch generated/ and animate with i2v')
-    parser.add_argument('--project',  required=True, help='Project name or full path')
+    parser.add_argument('--project',  required=True, help='Full path to the project folder')
     parser.add_argument('--parallel', type=int, default=None)
     parser.add_argument('--aspect',   default=None)
-    parser.add_argument('--poll',     type=int, default=15, help='Poll interval seconds')
-    parser.add_argument('--api-key',  default=None, help='VeoNonStop API key (overrides .env)')
     parser.add_argument('--key-slot', default='both',
                         help='Which API key(s): 1-4, comma-separated (1,2), or both/all (default)')
     parser.add_argument('--no-cancel', action='store_true', default=False,
@@ -107,11 +106,7 @@ def main():
                         help='Explicit prompts file path (e.g. VEO-adapted prompts)')
     args = parser.parse_args()
 
-    # --- Resolve project path ---
-    agent_dir    = Path(__file__).parent
-    project_root = agent_dir.parent / 'projects'
-    project_path = Path(args.project) if Path(args.project).is_absolute() \
-                   else project_root / args.project
+    project_path = Path(args.project)
 
     if not project_path.exists():
         print(f"[ERROR] Project not found: {project_path}")
@@ -209,7 +204,7 @@ def main():
         slot_labels = {f'Key{s.strip()}' for s in slot.split(',')}
 
     ALL_KEY_CONFIGS = [
-        ('Key1', args.api_key or config.VEONONSTOP_API_KEY,   max_parallel,                      config.VEONONSTOP_API_BASE),
+        ('Key1', config.VEONONSTOP_API_KEY,   max_parallel,                     config.VEONONSTOP_API_BASE),
         ('Key2', config.VEONONSTOP_API_KEY_2, config.VEONONSTOP_MAX_PARALLEL_2, config.VEONONSTOP_API_BASE_2),
         ('Key3', config.VEONONSTOP_API_KEY_3, config.VEONONSTOP_MAX_PARALLEL_3, config.VEONONSTOP_API_BASE_3),
         ('Key4', config.VEONONSTOP_API_KEY_4, config.VEONONSTOP_MAX_PARALLEL_4, config.VEONONSTOP_API_BASE_4),
@@ -303,7 +298,7 @@ def main():
     print(f"  Clips:    {len(all_clip_ids)}")
     print(f"  Parallel: {total_parallel}" + (f" ({'+'.join(str(c['mp']) for c in clients_cfg)} keys)" if len(clients_cfg) > 1 else ""))
     print(f"  Aspect:   {aspect}")
-    print(f"  Poll:     every {args.poll}s")
+    print(f"  Poll:     every {POLL_SECONDS}s")
     print(f"  Log:      {log_path.name}")
     print(f"{'='*60}")
     print(f"\n  Waiting for images in generated/ ...\n  (Ctrl+C to stop)\n")
@@ -507,7 +502,6 @@ def main():
                             prompt=prompt,
                             mode='i2v',
                             image_path=img,
-                            ref_dir=None,
                             output_dir=vid_img_dir,
                             aspect_ratio=aspect,
                             worker_id_fn=_get_worker_id,
@@ -619,7 +613,7 @@ def main():
                             clip_static_done.add(cid)
                     break
 
-                time.sleep(args.poll)
+                time.sleep(POLL_SECONDS)
 
         except KeyboardInterrupt:
             print("\n  [WATCH] Interrupted.")

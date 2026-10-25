@@ -302,8 +302,23 @@ class ModelCatalog:
             options = self.option_values(slug, key)
             if options:
                 value = self._coerce_option(key, value, options, slug)
+            elif known[key].get("type") == "number_integer":
+                value = self._coerce_integer(key, value, known[key], slug)
             out[key] = value
         return out
+
+    @staticmethod
+    def _coerce_integer(key: str, value: Any, setting: Mapping[str, Any], slug: str) -> int:
+        """Числовая настройка без списка опций (у CinGen Video 1.1 duration — целое 5..30):
+        «7» и «7s» -> 7, вне min..max — ошибка до отправки."""
+        try:
+            number = int(round(float(str(value).strip().rstrip("sS"))))
+        except ValueError:
+            raise CinAIUnsupportedError(f"Model {slug} expects a number for {key}, got {value!r}") from None
+        low, high = setting.get("min"), setting.get("max")
+        if (low is not None and number < low) or (high is not None and number > high):
+            raise CinAIUnsupportedError(f"Model {slug} supports {key}={low}..{high}, got {number}")
+        return number
 
     @staticmethod
     def _coerce_option(key: str, value: Any, options: Sequence[str], slug: str) -> str:
@@ -415,15 +430,14 @@ def attach_images(
     catalog: ModelCatalog, target_node: Dict[str, Any],
     image_urls: Sequence[str],
 ) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-    """INPUT-ноды + рёбра для списка картинок (i2v / first_last / reference).
+    """INPUT-ноды + рёбра для списка картинок (i2v).
 
-    Порядок списка = порядок кадров: для first_last [0] — первый кадр.
     """
     slug = target_node["data"]["modelSlug"]
     port = catalog.image_port(slug)
     if port is None:
         raise CinAIUnsupportedError(
-            f"Model {slug} has no image input port — i2v/reference is impossible; "
+            f"Model {slug} has no image input port — i2v is impossible; "
             "use an img2img/banana/seedream model"
         )
     limit = catalog.max_images(slug)

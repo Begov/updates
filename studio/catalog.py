@@ -56,8 +56,6 @@ VERTEX_RESOLUTIONS = [("", "720p"), ("1080p", "1080p")]
 # ------------------------------------------------- CheapVibeCode (картинки по API)
 CHEAPVIBE_MODELS = [
     ("gpt-image-2", "GPT Image 2"),
-    ("grok-imagine-image", "Grok Imagine"),
-    ("nano-banana-2", "Banana 2"),
 ]
 CHEAPVIBE_SIZES = [
     ("1536x1024", "1536×1024"),
@@ -82,11 +80,9 @@ def cheapvibe_size(frame_format: str, size: str) -> str:
     allowed = [s for s, _ in cheapvibe_sizes(frame_format)]
     return size if size in allowed else allowed[0]
 # Фиксированное списание за одно изображение по модели и качеству (тарифы провайдера).
-# Какие качества у модели есть — ровно ключи её словаря (у Banana 2 только low).
+# Какие качества у модели есть — ровно ключи её словаря.
 CHEAPVIBE_COST = {
     "gpt-image-2": {"low": "50K", "medium": "100K", "high": "150K"},
-    "grok-imagine-image": {"low": "100K", "medium": "250K", "high": "350K"},
-    "nano-banana-2": {"low": "100K"},
 }
 
 
@@ -107,23 +103,22 @@ def cheapvibe_cost_note(model: str, quality: str):
     cost = CHEAPVIBE_COST.get(model) or CHEAPVIBE_COST["gpt-image-2"]
     quality = cheapvibe_quality(model, quality)
     levels = ", ".join(f"{q} — {cost[q]}" for q in cheapvibe_qualities(model))
-    if len(cost) == 1:
-        return T(f"Расход: {cost[quality]} токенов за картинку  (у модели есть только {quality})",
-                 f"Cost: {cost[quality]} tokens per image  (the model has only {quality})")
     return T(f"Расход: {cost[quality]} токенов за картинку  ({levels})",
              f"Cost: {cost[quality]} tokens per image  ({levels})")
 
 # -------------------------------------------------------------- CinAI
-# Только бесплатные модели: безлимитные на тарифе и проверенные генерацией (см. CINAI_FREE_IMAGE_MODELS
-# в engine/params.py — движок с этим списком сверяется). Платные и квотные (Grok, Midjourney) убраны.
+# Только бесплатные модели: безлимитные на тарифе (см. CINAI_FREE_IMAGE_MODELS в engine/params.py —
+# движок с этим списком сверяется). Набор и порядок задал пользователь 25.10.2026.
 CINAI_MODELS = [
+    ("nano-banana-2-lite-flow", "Banana Lite"),
+    ("cingen-1-1-image", "Banana 2.1"),
     ("nano-banana-pro-test", "Banana Pro"),
-    ("nano-banana-2", "Banana 2"),
-    ("nano-banana-2-lite-flow", "Banana 2 Lite"),
-    ("cinai-lite-flash-1-1", "Cin Lite Flash 1.1"),
-    ("cinai-g-image", "CinGen Image 1.0"),
+    ("cingen-1-0-flash-image", "CinGen 1.0 Flash image"),
 ]
 CINAI_MODEL_DEFAULT = CINAI_MODELS[0][0]
+# Убранные модели картинок -> их преемники (та же базовая модель в каталоге CinAI); остальные
+# убранные заменяются моделью по умолчанию. Тот же перевод — в engine/params.py.
+CINAI_MODEL_RENAMED = {"nano-banana-2": "cingen-1-1-image", "cinai-lite-flash-1-1": "cingen-1-0-flash-image"}
 # Бесплатные модели «картинка → картинка» для ремиксера CinAI
 CINAI_REMIX_MODELS = [
     ("nano-banana-pro-test", "Banana Pro"),
@@ -133,22 +128,23 @@ CINAI_REMIX_MODELS = [
 # Формат кадра ролика — один на все генераторы (картинки, инфографика, ремиксер, видео, склейка).
 # Квадрат (1:1) убран: его не умеют видео CinAI и VARAG.
 FRAME_FORMATS = ["16:9", "9:16"]
-# Видео CinAI (движок сверяется с CINAI_VIDEO_MODELS в engine/params.py). Первые шесть
-# бесплатны или безлимитны на тарифе; Gemini Omni 1.1 Flash и Grok video — квота
-# (Starter: 20 в месяц, дальше 25 / 60 кредитов за клип).
+# Видео CinAI (движок сверяется с CINAI_VIDEO_MODELS в engine/params.py). Набор и порядок задал
+# пользователь 25.10.2026. На тарифе Starter: Veo 3.1 / 3.2 Fast — безлимит; Gemini Omni 1.1 Flash,
+# Grok video и CinGen Video 1.1 — квота 20 клипов в месяц (дальше 25 / 60 / 120 кредитов);
+# CinGen Video 1.0 — за кредиты (безлимит только на тарифе Unlimited).
 CINAI_VIDEO_MODELS = [
-    ("cinai-g-video", "CinGen Video 1.0"),
     ("veo-3-1-fast-v3", "Veo 3.1 Fast"),
-    ("veo-3-1-lite", "Veo 3.1 Lite"),
-    ("cinai-omni-flash-1-1", "Cin Flash 1.1"),
-    ("seedance-2-5", "Seedance 2.5 Dola"),
-    ("seedance-2-0-lite-new", "Seedance 2.0 Dola"),
+    ("veo-3-2-fast", "Veo 3.2 Fast"),
     ("omni-1-1-flash", "Gemini Omni 1.1 Flash"),
     ("grok-video-i2v", "Grok video"),
+    ("cingen-video-1-1", "CinGen Video 1.1"),
+    ("cinai-g-video", "CinGen Video 1.0"),
 ]
+# Прежние значения -> актуальные (v2 убран у CinAI 21.10.2026). Тот же перевод — в engine/params.py.
+CINAI_VIDEO_RENAMED = {"veo-3-1-fast-v2": "veo-3-1-fast-v3"}
 # При оживлении картинки (i2v) эти модели длину клипа не принимают и всегда отдают 8–10 с;
 # остальные заказанную длину соблюдают (проверено 21.10.2026).
-CINAI_VIDEO_FIXED_I2V_LENGTH = {"cinai-g-video", "veo-3-1-fast-v3", "veo-3-1-lite"}
+CINAI_VIDEO_FIXED_I2V_LENGTH = {"cinai-g-video", "veo-3-1-fast-v3"}
 
 # ------------------------------------------------------------ Remixer
 REMIX_ENGINES = [

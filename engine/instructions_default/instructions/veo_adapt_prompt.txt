@@ -33,6 +33,11 @@ Source: "Wide shot panorama of Constantinople at dawn, 1453. Massive sea walls, 
 
 Adapted: "Panorama of Constantinople at dawn, 1453. Wide establishing shot with slow lateral drift along the Bosphorus shoreline. Morning fog rolls slowly across the calm water surface revealing sea walls and church domes, dark-red banners on towers ripple in a light breeze, seagulls glide and bank over the harbor, pale golden light gradually intensifies across the rooftops as dawn breaks. No fantasy, no modern elements"
 
+## MOTION STYLE GUIDE
+Read the motion style guide: {motion_style_path}
+Follow its rules for camera, motion, atmosphere and restrictions in every adapted prompt.
+If it conflicts with the structure or examples above, the style guide wins. The output format stays as specified.
+
 ## ORIGINAL IMAGE PROMPTS
 Read the prompts file: {input_prompts_path}
 

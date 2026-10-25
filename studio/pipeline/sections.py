@@ -9,7 +9,7 @@ from __future__ import annotations
 from .. import catalog
 from ..i18n import T
 from ..ui.form import Custom, F, Group, Note, Row
-from .defaults import parallax_supported, slideshow, video_off
+from .defaults import slideshow, video_off
 
 SEC = T("сек", "sec")
 MIN = T("мин", "min")
@@ -26,15 +26,11 @@ VERTEX_MODEL_TIP = T(
     "Images are made from text only. Key and PROJECT_ID are in Settings.")
 CHEAPVIBE_MODEL_TIP = T(
     "• GPT Image 2 — модель OpenAI (gpt-image-2).\n"
-    "• Grok Imagine — модель xAI (grok-imagine-image).\n"
-    "• Banana 2 — модель Google (nano-banana-2), качество только low.\n"
-    "Списание у моделей разное — оно показано под качеством.\n"
-    "Ключ один на все — в «Настройках» → CheapVibeCode.",
+    "Списание зависит от качества — оно показано под качеством.\n"
+    "Ключ — в «Настройках» → CheapVibeCode.",
     "• GPT Image 2 — the OpenAI model (gpt-image-2).\n"
-    "• Grok Imagine — the xAI model (grok-imagine-image).\n"
-    "• Banana 2 — the Google model (nano-banana-2), low quality only.\n"
-    "The models charge differently — the cost is shown under quality.\n"
-    "One key for all — Settings → CheapVibeCode.")
+    "The charge depends on quality — it is shown under quality.\n"
+    "The key is in Settings → CheapVibeCode.")
 VARAG_IMAGE_NOTE = T(
     "Модель выбирает сам сервис, картинки строятся только по тексту. Ключ mk_… — в «Настройках» → VARAG.",
     "The service picks the model; images are made from text only. The mk_… key is in Settings → VARAG.")
@@ -437,14 +433,14 @@ def _images(page):
               T("Чем генерировать картинки для сцен:\n"
                 "• VeoNonStop — модели Banana.\n"
                 "• Vertex — Google Vertex AI (модели Banana).\n"
-                "• CheapVibeCode — GPT Image 2, Grok Imagine или Banana 2 по API (оплата токенами).\n"
+                "• CheapVibeCode — GPT Image 2 по API (оплата токенами).\n"
                 "• VARAG — картинки по тексту через Inflight API (квота тарифа).\n"
                 "• CinAI — генерация Studio.\n"
                 "• Пропустить — не генерировать (для t2v, где видео делается прямо из текста).",
                 "What generates scene images:\n"
                 "• VeoNonStop — Banana models.\n"
                 "• Vertex — Google Vertex AI (Banana models).\n"
-                "• CheapVibeCode — GPT Image 2, Grok Imagine or Banana 2 via API (paid in tokens).\n"
+                "• CheapVibeCode — GPT Image 2 via API (paid in tokens).\n"
                 "• VARAG — text-to-image via the Inflight API (plan quota).\n"
                 "• CinAI — Studio generation.\n"
                 "• Skip — don't generate (for t2v where video is made from text)."),
@@ -554,36 +550,28 @@ def _veo_video(v):
     return not _video_off(v) and v.get("video_provider") == "veononstop"
 
 
-def _veo_i2v(v):
-    return v.get("video_mode") == "i2v"
-
-
-def _parallax_supported(v):
-    return parallax_supported(v)
-
-
 def _video(page):
     return {
         "key": "videogen", "icon": "▷", "title": T("Генерация видео", "Video generation"),
         "items": [
-            Note(T("Слайдшоу: видео сцен не генерируется, поэтому провайдер, режим и промпты видео не действуют.\n"
-                   "Параллакс работает: оживляет отмеченные кадры через VeoNonStop.",
-                   "Slideshow: scene videos are not generated, so the video provider, mode and prompts do not apply.\n"
-                   "Parallax still works: it animates the marked frames through VeoNonStop."),
+            Note(T("Слайдшоу: видео сцен не генерируется, поэтому провайдер, режим и промпты видео не действуют.",
+                   "Slideshow: scene videos are not generated, so the video provider, mode and prompts do not apply."),
                  role="warn", visible=slideshow),
             F("video_provider", "seg", T("Провайдер", "Provider"),
               T("Чем генерировать видео:\n• VeoNonStop — сервис VeoNonStop.\n"
                 "• Vertex — Google Vertex AI (Veo 3.1 / 3 / 2). Ключ и PROJECT_ID — в «Настройках».\n"
                 "• RoyalTechno — Veo 3.1 (720p, клип 8 с), $0.02 за клип. Ключ — в «Настройках».\n"
                 "• VARAG — видео через Inflight API (квота тарифа). Ключ — в «Настройках».\n"
-                "• CinAI — бесплатные видеомодели CinAI (безлимит по тарифу). Сессия — в «Настройках».\n"
+                "• CinAI — видеомодели CinAI: безлимитные, по квоте и за кредиты (см. подсказку к модели).\n"
+                "  Сессия — в «Настройках».\n"
                 "• Пропустить — видео не генерировать: картинки остаются статикой, склейка добавит им\n"
                 "  движение (Ken Burns).",
                 "What generates video:\n• VeoNonStop — the VeoNonStop service.\n"
                 "• Vertex — Google Vertex AI (Veo 3.1 / 3 / 2). Key and PROJECT_ID are in Settings.\n"
                 "• RoyalTechno — Veo 3.1 (720p, 8 s clip), $0.02 per clip. Key is in Settings.\n"
                 "• VARAG — video via the Inflight API (plan quota). Key is in Settings.\n"
-                "• CinAI — free CinAI video models (unlimited on the plan). Session is in Settings.\n"
+                "• CinAI — CinAI video models: unlimited, quota and credit ones (see the model tooltip).\n"
+                "  Session is in Settings.\n"
                 "• Skip — don't generate video: images stay still, the render adds motion (Ken Burns)."),
               options=catalog.VIDEO_PROVIDERS + [("skip", T("Пропустить", "Skip"))], enabled=_video_used),
             F("video_mode", "seg", T("Режим", "Mode"),
@@ -636,30 +624,32 @@ def _video(page):
             Group(None, [
                 F("cinai_video_model", "seg", T("Модель", "Model"),
                   T("Клип выходит 720p.\n"
-                    "• Бесплатно (безлимит на тарифе CinAI): CinGen Video 1.0, Veo 3.1 Fast, Veo 3.1 Lite,\n"
-                    "  Cin Flash 1.1, Seedance 2.5 Dola, Seedance 2.0 Dola.\n"
-                    "• По квоте: Gemini Omni 1.1 Flash и Grok video — на тарифе Starter 20 клипов в месяц,\n"
-                    "  дальше 25 и 60 кредитов за клип (на Pro Omni безлимитна, у Grok 60 в месяц).\n"
-                    "Длина клипа: CinGen Video и Cin Flash — 3…10 с, Veo — 4/6/8 с, Seedance — 5/10 с,\n"
-                    "Omni — 4/6/8/10 с, Grok — 6/10/15 с (ближайшая сверху; лишнее склейка подрежет).\n"
-                    "При оживлении картинки CinGen Video 1.0 и Veo длину не принимают и отдают 8–10 с.",
+                    "• Безлимит на тарифе CinAI: Veo 3.1 Fast и Veo 3.2 Fast.\n"
+                    "• По квоте: Gemini Omni 1.1 Flash, Grok video и CinGen Video 1.1 — на тарифе Starter\n"
+                    "  20 клипов в месяц, дальше 25, 60 и 120 кредитов за клип.\n"
+                    "• CinGen Video 1.0 — за кредиты (безлимит только на тарифе Unlimited).\n"
+                    "Длина клипа: Veo 3.1 Fast — 4/6/8 с, Veo 3.2 Fast — 6/8 с, Omni — 4/6/8/10 с,\n"
+                    "Grok — 6/10/15 с, CinGen Video 1.1 — 5…10 с, CinGen Video 1.0 — 3…10 с\n"
+                    "(ближайшая сверху; лишнее склейка подрежет).\n"
+                    "При оживлении картинки CinGen Video 1.0 и Veo 3.1 Fast длину не принимают и отдают 8–10 с.",
                     "Clips are 720p.\n"
-                    "• Free (unlimited on the CinAI plan): CinGen Video 1.0, Veo 3.1 Fast, Veo 3.1 Lite,\n"
-                    "  Cin Flash 1.1, Seedance 2.5 Dola, Seedance 2.0 Dola.\n"
-                    "• Quota: Gemini Omni 1.1 Flash and Grok video — 20 clips a month on Starter,\n"
-                    "  then 25 and 60 credits per clip (on Pro Omni is unlimited, Grok has 60 a month).\n"
-                    "Clip length: CinGen Video and Cin Flash — 3…10 s, Veo — 4/6/8 s, Seedance — 5/10 s,\n"
-                    "Omni — 4/6/8/10 s, Grok — 6/10/15 s (next length up; the render trims the extra).\n"
-                    "When animating an image CinGen Video 1.0 and Veo ignore the length and give 8–10 s."),
+                    "• Unlimited on the CinAI plan: Veo 3.1 Fast and Veo 3.2 Fast.\n"
+                    "• Quota: Gemini Omni 1.1 Flash, Grok video and CinGen Video 1.1 — 20 clips a month\n"
+                    "  on Starter, then 25, 60 and 120 credits per clip.\n"
+                    "• CinGen Video 1.0 — credits (unlimited only on the Unlimited plan).\n"
+                    "Clip length: Veo 3.1 Fast — 4/6/8 s, Veo 3.2 Fast — 6/8 s, Omni — 4/6/8/10 s,\n"
+                    "Grok — 6/10/15 s, CinGen Video 1.1 — 5…10 s, CinGen Video 1.0 — 3…10 s\n"
+                    "(next length up; the render trims the extra).\n"
+                    "When animating an image CinGen Video 1.0 and Veo 3.1 Fast ignore the length and give 8–10 s."),
                   options=catalog.CINAI_VIDEO_MODELS),
                 F("custom_duration", "bool", T("Длительность под сцену", "Duration per scene"),
                   T("Просить клип той длины, что нужна сцене (ближайшее сверху из того, что умеет модель —\n"
                     "ряды длин в подсказке к модели). Без галки все клипы одной длины — по самой длинной сцене.\n"
-                    "При оживлении картинки (i2v) CinGen Video 1.0, Veo 3.1 Fast и Veo 3.1 Lite длину\n"
+                    "При оживлении картинки (i2v) CinGen Video 1.0 и Veo 3.1 Fast длину\n"
                     "не принимают и всегда отдают 8–10 с — с ними галка работает только в t2v.",
                     "Request a clip as long as the scene needs (next length up the model supports — see\n"
                     "the model tooltip). Without it every clip has one length — that of the longest scene.\n"
-                    "When animating an image (i2v) CinGen Video 1.0, Veo 3.1 Fast and Veo 3.1 Lite ignore\n"
+                    "When animating an image (i2v) CinGen Video 1.0 and Veo 3.1 Fast ignore\n"
                     "the length and always give 8–10 s — with them it works only in t2v."),
                   enabled=lambda v: v.get("video_mode") == "t2v"
                   or v.get("cinai_video_model") not in catalog.CINAI_VIDEO_FIXED_I2V_LENGTH),
@@ -675,46 +665,12 @@ def _video(page):
                 "Start animating a scene as soon as its image is ready, without waiting for the rest.\n"
                 "Image and video generation overlap."),
               enabled=lambda v: v.get("video_mode") == "i2v" and _video_used(v)),
-            Row(F("i2v_parallax", "bool", T("Параллакс", "Parallax"),
-                  T("В обычном i2v заменяет промпт сцены шаблоном параллакса. В авто-видеоистории\n"
-                    "оживляет каждый N-й готовый кадр источников; остальные остаются с зумом.",
-                    "In regular i2v replaces the scene prompt with a parallax template. In the auto\n"
-                    "visual story it animates every N-th source frame; the rest keep the zoom."),
-                  enabled=_parallax_supported),
-                F("i2v_parallax_method", "combo", None,
-                  T("0 Вперемешку: клипы получают разные шаблоны.\n1 Balanced: мягкий естественный параллакс.\n"
-                    "2 Strict: двигается только камера.\n3 Mechanical: заметное механическое движение.",
-                    "0 Mixed: clips get different templates.\n1 Balanced: soft natural parallax.\n"
-                    "2 Strict: only the camera moves.\n3 Mechanical: noticeable mechanical motion."),
-                  options=[("0", T("0 вперемешку", "0 mixed")), ("1", "1 Balanced"), ("2", "2 Strict"),
-                           ("3", "3 Mechanical")],
-                  enabled=lambda v: _parallax_supported(v) and v.get("i2v_parallax"))),
-            Row(F("i2v_parallax_ai", "bool", T("Нейрокадрам", "AI frames"),
-                  T("Нейрокадры: параллакс-промпт вместо обычного в i2v.", "AI frames: parallax prompt instead of the regular one."),
-                  enabled=_parallax_supported),
-                F("i2v_parallax_mix_perclip", "combo", None,
-                  T("Что делать с нейрокадрами:\n• вперемешку — параллакс получает каждый N-й, остальные\n"
-                    "  оживляются промптами своих сцен;\n• всем — параллакс получают все нейрокадры.",
-                    "What to do with AI frames:\n• mixed — every N-th gets parallax, the rest are animated\n"
-                    "  with their scene prompts;\n• all — every AI frame gets parallax."),
-                  options=[(True, T("вперемешку с промптами", "mixed with prompts")), (False, T("всем", "all"))],
-                  enabled=lambda v: _veo_i2v(v) and v.get("i2v_parallax")),
-                F("i2v_parallax_stock", "bool", T("Сток-фото", "Stock photos"),
-                  T("Сток-фото — отдельным проходом VeoNonStop i2v.", "Stock photos — a separate VeoNonStop i2v pass."),
-                  enabled=_parallax_supported),
-                label=T("Кому параллакс", "Parallax for")),
-            Row(F("i2v_parallax_every_n", "int", T("Каждый N-й", "Every N-th"),
-                  T("Отмеченные клипы складываются в один ряд, и параллакс получает каждый N-й.\n"
-                    "1 = все, 2 = каждый второй.",
-                    "Marked clips form one row and every N-th of them gets parallax.\n1 = all, 2 = every second."),
-                  lo=1, hi=999,
-                  enabled=lambda v: _parallax_supported(v) and v.get("i2v_parallax") and (
-                      _video_off(v) or v.get("i2v_parallax_mix_perclip"))),
-                F("video_live_animate", "bool", T("Оживлять по мере появления кадров", "Animate as frames appear"),
-                  T("Оживлять кадр сразу после появления, не дожидаясь конца генерации картинок.\n"
-                    "Если картинки и видео идут на одном ключе VeoNonStop — оживление подождёт.",
-                    "Animate a frame as soon as it appears, without waiting for all images.\n"
-                    "If images and video use the same VeoNonStop key, animation waits."))),
+            F("video_live_animate", "bool", T("Оживлять по мере появления кадров", "Animate as frames appear"),
+              T("Оживлять кадр сразу после появления, не дожидаясь конца генерации картинок.\n"
+                "Если картинки и видео идут на одном ключе VeoNonStop — оживление подождёт.",
+                "Animate a frame as soon as it appears, without waiting for all images.\n"
+                "If images and video use the same VeoNonStop key, animation waits."),
+              enabled=_video_used),
             Row(F("veo_parallel", "int", T("Потоков видео", "Video workers"),
                   T("Сколько видео-сцен генерировать одновременно. Потолок — лимит вашего ключа.",
                     "How many video scenes at once. Capped by your key's limit."), lo=1, hi=48),
@@ -767,11 +723,24 @@ def _video(page):
               filters="Text (*.txt *.md);;All (*.*)", visible=lambda v: v.get("prompt_mode") == "single",
               enabled=_video_used),
             F("codex_adapt_var", "bool", T("Адаптировать промпты под видео (GPT)", "Adapt prompts for video (GPT)"),
-              T("Переписать промпты сцен через GPT под оживление картинки: добавить движение камеры и\n"
-                "объектов по вашему стайлгайду.",
-                "Rewrite scene prompts with GPT for image animation: add camera and subject motion\n"
-                "following your style guide."),
+              T("Переписать промпты сцен через GPT под оживление картинки (i2v): добавить движение камеры\n"
+                "и объектов по стайлгайду движения (поле ниже).\n"
+                "Картинки делаются по исходным промптам, видео — по переписанным.",
+                "Rewrite scene prompts with GPT for image animation (i2v): add camera and subject motion\n"
+                "following the motion style guide (field below).\n"
+                "Images use the original prompts, videos use the rewritten ones."),
               visible=lambda v: v.get("prompt_mode") == "perclip", enabled=_video_used),
+            F("motion_sg_path", "file", T("Стайлгайд движения", "Motion style guide"),
+              T("Правила движения для адаптации промптов: камера, динамика, запреты.\n"
+                "Не выбран — универсальный стайлгайд i2v (правится на странице «Промпты»).\n"
+                "Это не стайлгайд режиссуры: тот задаёт стиль и персонажей кадров.",
+                "Motion rules for prompt adaptation: camera, dynamics, restrictions.\n"
+                "Not set — the universal i2v style guide (editable on the Prompts page).\n"
+                "This is not the direction style guide, which sets the frames' style and characters."),
+              filters="Text (*.txt *.md);;All (*.*)",
+              placeholder=T("универсальный стайлгайд i2v", "universal i2v style guide"),
+              visible=lambda v: v.get("prompt_mode") == "perclip" and v.get("codex_adapt_var"),
+              enabled=_video_used),
             F("rewrite_model", "seg", T("Переписывание", "Rewrite model"),
               T("Модель, которая переписывает промпт, если генерацию заблокировал модератор: смягчает\n"
                 "формулировки (убирает имена, крупные планы травм и т.п.), сохраняя смысл сцены.",
@@ -852,17 +821,6 @@ def _render(page):
                 "~+20% render time. '×3' — even smoother, ~+65%."),
               options=[("1", T("как было", "legacy")), ("2", T("суперсемпл ×2", "supersample ×2")),
                        ("3", T("суперсемпл ×3", "supersample ×3"))]),
-            F("watermark", "seg", T("Логотип канала", "Channel logo"),
-              T("Наложить свой логотип (брендинг канала) в углу кадра.", "Overlay your channel logo in a corner."),
-              options=[("as_is", T("нет", "none")), ("logo", T("логотип", "logo"))]),
-            Row(F("logo_mode", "seg", None,
-                  T("• Один на все — один логотип для всех роликов.\n• Для каждого — в таблице очереди.",
-                    "• One for all — one logo for every video.\n• Per file — in the queue table."),
-                  options=[("one_for_all", T("один на все", "one for all")), ("individual", T("для каждого", "per file"))]),
-                F("logo_path", "file", None, T("Файл логотипа (PNG с прозрачностью).", "Logo file (PNG with transparency)."),
-                  filters="Images (*.png *.jpg *.jpeg *.webp)",
-                  visible=lambda v: v.get("logo_mode") == "one_for_all"),
-                visible=lambda v: v.get("watermark") == "logo"),
             Row(F("keep_files", "bool", T("Хранить промежуточные файлы", "Keep retiming files"),
                   T("Не удалять промежуточные видео подгонки сцен. Полезно для разбора проблем.",
                     "Keep intermediate retimed videos. Useful for debugging.")),

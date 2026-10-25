@@ -23,7 +23,6 @@ import sys
 import base64
 import json
 import subprocess
-import re
 import threading
 import time
 import logging
@@ -34,7 +33,7 @@ except ImportError:                                               # pragma: no c
     from media_io import atomic_open, atomic_target, write_bytes_atomic
 from datetime import datetime
 from pathlib import Path
-from typing import Optional, Dict, List, Any
+from typing import Optional, Dict, Any
 
 
 def _verify_video_integrity(path: Path) -> bool:
@@ -159,25 +158,6 @@ def _image_to_base64(image_path: str) -> tuple:
     with open(path, 'rb') as f:
         b64 = base64.b64encode(f.read()).decode('utf-8')
     return b64, mime
-
-
-def _load_ref_images(ref_dir: str) -> List[Dict[str, str]]:
-    """
-    Загружает все изображения из папки ref/ как массив
-    [{image_base64, mime_type}, ...] для multi-image-to-video и banana.
-    Форматы не конвертируются — отправляются как есть (JPEG, PNG, WebP).
-    """
-    ref_path = Path(ref_dir)
-    if not ref_path.exists():
-        return []
-
-    images = []
-    for f in sorted(ref_path.iterdir(), key=lambda p: p.name.lower()):
-        if f.is_file() and f.suffix.lower() in IMAGE_EXTENSIONS:
-            b64, mime = _image_to_base64(str(f))
-            images.append({'name': _api_name(f.stem, len(images) + 1),
-                           'image_base64': b64, 'mime_type': mime})
-    return images
 
 
 class ApiError:
@@ -350,16 +330,6 @@ def _video_aspect(aspect_ratio: Optional[str]) -> str:
     return '16:9'
 
 
-def _api_name(raw: str, index: int) -> str:
-    """Имя референса для API: только латиница, цифры и «_».
-
-    Сервис ищет имя среди слов промпта и по документации понимает ТОЛЬКО
-    латиницу — кириллица в имени ломает сопоставление.
-    """
-    name = re.sub(r'[^A-Za-z0-9_]+', '', str(raw))
-    return name or f'ref{index}'
-
-
 class VeoNonStopClient:
     """Клиент VeoNonStop API"""
 
@@ -522,87 +492,6 @@ class VeoNonStopClient:
         self._apply_duration(body, duration, supported=False)
         return self._submit('/video/text-to-video', body)
 
-    def submit_multi_image_to_video(
-        self,
-        image_paths: List[str],
-        prompt: str,
-        aspect_ratio: Optional[str] = None,
-        count: int = 1,
-    ) -> str:
-        """
-        Видео из текста + референсные картинки (components).
-
-        Args:
-            image_paths: Список путей к изображениям-референсам
-            prompt: Текстовый промпт
-        Returns:
-            taskId для поллинга
-        """
-        images = []
-        for n, p in enumerate(image_paths, 1):
-            b64, mime = _image_to_base64(p)
-            images.append({'name': _api_name(Path(p).stem, n), 'image_base64': b64, 'mime_type': mime})
-
-        body = {
-            'prompt': prompt,
-            'images': images,
-            'aspect_ratio': _video_aspect(aspect_ratio),
-            'count': count,
-        }
-        return self._submit('/video/multi-image-to-video', body)
-
-    def submit_multi_image_to_video_from_ref_dir(
-        self,
-        ref_dir: str,
-        prompt: str,
-        aspect_ratio: Optional[str] = None,
-        count: int = 1,
-    ) -> str:
-        """
-        Components: загружает все картинки из ref/ и шлёт multi-image-to-video.
-        """
-        images = _load_ref_images(ref_dir)
-        if not images:
-            raise FileNotFoundError(f"No reference images found in {ref_dir}")
-
-        body = {
-            'prompt': prompt,
-            'images': images,
-            'aspect_ratio': _video_aspect(aspect_ratio),
-            'count': count,
-        }
-        return self._submit('/video/multi-image-to-video', body)
-
-    def submit_batch_frame(
-        self,
-        start_image_path: str,
-        end_image_path: str,
-        prompt: str,
-        aspect_ratio: Optional[str] = None,
-        count: int = 1,
-        duration: Optional[str] = None,
-    ) -> str:
-        """
-        Batch-frame: переход между двумя кадрами (start → end).
-        POST /video/batch-frame
-
-        `duration` — секунды (4/5/6/8) или «6s»; см. `_apply_duration`.
-
-        Returns:
-            taskId для поллинга
-        """
-        start_b64, _ = _image_to_base64(start_image_path)
-        end_b64, _ = _image_to_base64(end_image_path)
-        body = {
-            'prompt': prompt,
-            'start_image_base64': start_b64,
-            'end_image_base64': end_b64,
-            'aspect_ratio': _video_aspect(aspect_ratio),
-            'count': count,
-        }
-        self._apply_duration(body, duration, supported=False)
-        return self._submit('/video/batch-frame', body)
-
     def submit_upsample_video(
         self,
         media_generation_id: str,
@@ -664,8 +553,6 @@ class VeoNonStopClient:
         aspect_ratio: Optional[str] = None,
         num_images: int = 1,
         model_key: Optional[str] = None,
-        reference_images: Optional[List[Dict[str, str]]] = None,
-        use_all_ref_images: bool = False,
     ) -> str:
         """
         Banana — постановка задачи, ожидание готовности и скачивание файла.
@@ -686,14 +573,8 @@ class VeoNonStopClient:
             'num_images': num_images,
             'model_key': model_key or config.VEONONSTOP_BANANA_MODEL,
         }
-        if reference_images:
-            body['reference_images'] = reference_images
-            if use_all_ref_images:
-                body['use_all_ref_images'] = True
-
         logging.info(
-            f"generate_banana: prompt={prompt[:60]!r}  refs={len(reference_images) if reference_images else 0}"
-            f"  use_all_ref_images={use_all_ref_images}"
+            f"generate_banana: prompt={prompt[:60]!r}"
             f"  model={body['model_key']}  aspect={body['aspect_ratio']}"
         )
 
@@ -717,14 +598,8 @@ class VeoNonStopClient:
         resp_json = resp.json()
         data = resp_json.get('data', resp_json) if isinstance(resp_json.get('data'), dict) else resp_json
 
-        # Сохраняем project_id для upscale и matched_references для дебага
+        # Сохраняем project_id для upscale
         self._last_project_id = data.get('project_id')
-        matched = data.get('matched_references')
-        if matched is not None:
-            matched_count = matched if isinstance(matched, int) else len(matched)
-            logging.info(f"Banana matched_references ({matched_count} refs matched by server): {matched}")
-        elif reference_images:
-            logging.warning("Banana matched_references: absent in response (refs may not have been applied)")
 
         out = Path(output_path)
         out.parent.mkdir(parents=True, exist_ok=True)

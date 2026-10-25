@@ -90,28 +90,10 @@ VIDEO_SOURCES = frozenset({
 # Клипы, чей материал кладётся картинкой в generated/ (concat делает Ken Burns).
 PHOTO_SOURCES = frozenset({'stock_photo', 'infographic', 'cover', 'filler_photo'})
 
-# Готовые фото, которые параллакс может оживлять (по галкам пользователя).
-PARALLAX_PHOTO_SOURCES = frozenset({'stock_photo'})
-
 # Готовые картинки, которые РАЗРЕШЕНО отправлять в оживление. Стадия видео по
 # метке источника решает, кого пропустить как готовый материал, а кого пустить
 # в i2v; всё остальное внешнее едет в склейку статикой.
-ANIMATABLE_STILL_SOURCES = PARALLAX_PHOTO_SOURCES | frozenset({'cover'})
-
-
-def parallax_photo_sources() -> frozenset:
-    """Какие ГОТОВЫЕ фото пользователь разрешил оживлять параллаксом.
-
-    Галки стоят рядом с самим параллаксом в GUI. Нейрокадры сюда не входят:
-    они и так проходят обычный i2v, и за них отвечает галка «AI» внутри
-    генератора. Здесь только источники, которые генератор иначе пропустил бы
-    как внешние (сток).
-    """
-    import params as config
-    selected = set()
-    if getattr(config, 'VEONONSTOP_I2V_PARALLAX_STOCK', False):
-        selected.add('stock_photo')
-    return frozenset(selected)
+ANIMATABLE_STILL_SOURCES = frozenset({'cover'})
 
 # Still sources that must be rendered by concat without a Ken Burns movement
 # when INFOGRAPHIC_STATIC_CONCAT is enabled.

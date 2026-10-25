@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 import shutil
 import socket
@@ -223,54 +222,6 @@ def extract_negative_block(style_guide: str) -> Optional[str]:
     return _extract_anchored_block(style_guide, r'NEGATIVE')
 
 
-def build_hardmatch(token: str) -> str:
-    """Каноническая hard-match подпись для токена. Имя токена подставляется из него самого
-    (нашли [sael_ref.jpg] → подпись про sael_ref.jpg). Шаблон один, привязка через имя."""
-    return (f'(MATCH the face, skin, hair, eyes and markings of "{token}" reference image '
-            f'EXACTLY — do NOT invent any facial geometry, eye shape, skin tone, hair colour '
-            f'or markings; only pose, expression, action and clothing come from this prompt)')
-
-
-def has_reference_images(project_dir: str | Path) -> bool:
-    """Return True only when the current project has actual image refs."""
-    if os.environ.get('BEGO_REFS_DISABLED', '') == '1':
-        return False                  # BegoFrame: референсы выключены, старый ref/ проекта не в счёт
-    ref_dir = Path(project_dir) / 'ref'
-    if not ref_dir.is_dir():
-        return False
-    image_exts = {'.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.tif', '.tiff'}
-    return any(p.is_file() and p.suffix.lower() in image_exts for p in ref_dir.iterdir())
-
-
-def apply_ref_hardmatch(prompt: str) -> str:
-    """Дописывает hard-match подпись к ПЕРВОМУ появлению каждого ref-токена в промпте.
-
-    Модель пишет короткий [name_ref.jpg], скрипт расширяет до [name_ref.jpg] (MATCH ...).
-    Если подпись уже есть после токена (модель не послушала override) — не дублируем.
-    Имя в подписи = имя самого токена (sael→sael, ravon→ravon).
-    """
-    if not prompt:
-        return prompt
-    seen = set()
-    out = prompt
-    # Идём по всем токенам в порядке появления, расширяем первое вхождение каждого
-    for m in re.finditer(r'\[([a-z0-9_]+_ref\.jpg)\]', prompt, re.IGNORECASE):
-        tok = m.group(1)
-        if tok in seen:
-            continue
-        seen.add(tok)
-        # найти первое вхождение этого токена в АКТУАЛЬНОМ out (позиции сдвигаются при вставке)
-        mm = re.search(re.escape(f'[{tok}]'), out, re.IGNORECASE)
-        if not mm:
-            continue
-        tail = out[mm.end():mm.end() + 12].lstrip()
-        if tail[:6].upper().startswith('(MATCH'):
-            continue  # подпись уже есть — не дублируем
-        hm = build_hardmatch(tok)
-        out = out[:mm.end()] + ' ' + hm + out[mm.end():]
-    return out
-
-
 def strip_negative_section(style_guide: str) -> str:
     """Убирает из стайлгайда NEGATIVE-секцию (заголовок + code-блок) + правит чеклист,
     чтобы модель НЕ видела требования писать негатив verbatim (источник конфликта с override).
@@ -289,29 +240,6 @@ def strip_negative_section(style_guide: str) -> str:
     # 2) смягчить упоминания "full NEGATIVE ... verbatim" в чеклисте/blueprint
     sg = re.sub(r'\+?\s*full\s+NEGATIVE\s+(prompt\s+)?(appended\s+)?verbatim',
                 ' (negative prompt added automatically)', sg, flags=re.IGNORECASE)
-    return sg
-
-
-def strip_hardmatch_section(style_guide: str) -> str:
-    """Убирает из стайлгайда требование писать hard-match подпись после токенов.
-
-    Контент подписи добавляется постобработкой (apply_ref_hardmatch). Модель должна
-    писать только короткий [name_ref.jpg]. Сам список токенов и COUNT RULE НЕ трогаем
-    (токены модель писать обязана — это привязка персонажа).
-    """
-    if not style_guide:
-        return style_guide
-    sg = style_guide
-    # Вырезать блок "HARD-MATCH — MANDATORY ... [пример подписи]" (до следующего ** или ##)
-    sg = re.sub(
-        r'\*\*HARD-MATCH[^\n]*\*\*.*?(?=\n\*\*[A-Z]|\n##|\Z)',
-        '**REF TOKENS:** write each character as a short token only, e.g. [name_ref.jpg]. '
-        'Do NOT add the "(MATCH the face...)" hard-match description — it is appended '
-        'automatically by the system. Keep the token short to save response space.\n\n',
-        sg, flags=re.IGNORECASE | re.DOTALL)
-    # Смягчить упоминания "hard-match on first mention" в blueprint/checklist
-    sg = re.sub(r',?\s*hard-match\s+(on\s+)?(first\s+mention)?',
-                '', sg, flags=re.IGNORECASE)
     return sg
 
 
@@ -383,7 +311,6 @@ class GptDirector:
         self.timeout = config.GPT_DIRECTOR_TIMEOUT
         self._ext_negative = None  # вынесенный negative-блок (устанавливается в _run_pass2)
         self._ext_style = None  # вынесенный style-блок (устанавливается в _run_pass2)
-        self._ext_refmatch = False  # выносить hard-match подпись рефов (устанавливается в _run_pass2)
 
         if not config.CODEX_EXE_PATH or not self.codex_exe.is_file():
             raise FileNotFoundError(f"Codex CLI не найден: {self.codex_exe}")
@@ -1269,9 +1196,6 @@ class GptDirector:
         # стилевая простыня.
         _publish_visual_intent(prompts_path, _id_pairs)
 
-        # Externalized ref hard-match: дописываем подпись к первому появлению каждого токена (inline)
-        if getattr(self, '_ext_refmatch', False):
-            _id_pairs = [(_cid, apply_ref_hardmatch(_p)) for _cid, _p in _id_pairs]
         # Externalized style: канонический стиль-блок ПЕРЕД негативом (порядок scene→style→neg)
         if getattr(self, '_ext_style', None):
             _id_pairs = [(_cid, append_style_tail(_p, self._ext_style)) for _cid, _p in _id_pairs]
@@ -1608,13 +1532,6 @@ Write the JSON file and then report your status in your final response."""
                     print(f"   ♻️  Style-блок вынесен ({len(self._ext_style.split())} слов × клипы) — допишется скриптом")
             except Exception as _e:
                 logging.warning(f"Pass2 style/negative extraction failed: {_e}")
-        # Ref hard-match вынос: модель пишет короткий токен, подпись допишет скрипт
-        self._ext_refmatch = bool(
-            getattr(config, 'PASS2_EXTERNALIZE_REFMATCH', True)
-            and has_reference_images(output_dir)
-        )
-        if self._ext_refmatch:
-            print(f"   ♻️  Hard-match подписи рефов вынесены — допишутся скриптом к первому токену")
 
         clips = montage_plan.get('clips', [])
 
@@ -2160,9 +2077,6 @@ Write the JSON file and then report your status in your final response."""
         # Если style вынесен — убрать его секцию из стайлгайда
         if getattr(self, '_ext_style', None):
             _sg_text = strip_style_section(_sg_text)
-        # Если ref hard-match вынесен — убрать требование писать подпись после токенов
-        if getattr(self, '_ext_refmatch', False):
-            _sg_text = strip_hardmatch_section(_sg_text)
 
         prev_section = ""
         if prev_sample:
@@ -2212,7 +2126,7 @@ Write the JSON file and then report your status in your final response."""
             default_infographic_style() + "\n"
             + infographic_style_anchor_rule() + "\n"
             + infographic_language_rule())
-        # Override: если style/negative/ref вынесены — запретить модели писать их (экономия вывода)
+        # Override: если style/negative вынесены — запретить модели писать их (экономия вывода)
         _ov = []
         _ext_s = getattr(self, '_ext_style', None)
         _ext_n = getattr(self, '_ext_negative', None)
@@ -2232,11 +2146,6 @@ Write the JSON file and then report your status in your final response."""
             _ov.append(
                 "Do NOT write the STYLE BLOCK — it is appended automatically. "
                 "Write the negative prompt block as usual after the scene content.")
-        if getattr(self, '_ext_refmatch', False):
-            _ov.append(
-                "Write each character as a SHORT token only, e.g. [ravon_ref.jpg]. Do NOT add "
-                "the '(MATCH the face...)' hard-match description after tokens — it is appended "
-                "automatically to the first token mention.")
         if _ov:
             result += (
                 "\n\n⚠️ OUTPUT SIZE OVERRIDE (mandatory, overrides any rule above):\n"

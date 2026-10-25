@@ -2,7 +2,7 @@
 Клиент RoyalTechno AI — видео Veo 3.1 (720p, 8 с, $0.02 за клип).
 
 Повторяет интерфейс `VeoNonStopClient` в части, нужной стадиям видео (как и
-`VertexClient`), поэтому стадии i2v / t2v / batch_frame / параллакс работают с
+`VertexClient`), поэтому стадии i2v / t2v работают с
 ним без переписывания: провайдер выбирается при создании клиентов
 (`BEGO_VIDEO_PROVIDER=royaltechno`).
 
@@ -351,26 +351,6 @@ class RoyalTechnoClient:
     def submit_text_to_video(self, prompt: str, aspect_ratio: Optional[str] = None,
                              count: int = 1, duration=None) -> str:
         return self._submit({}, prompt, aspect_ratio)
-
-    def submit_batch_frame(self, start_image_path: str, end_image_path: str, prompt: str,
-                           aspect_ratio: Optional[str] = None, count: int = 1, duration=None) -> str:
-        """Переход «первый кадр → последний кадр» (у Veo 3.1 поддерживается)."""
-        return self._submit({'start_image_url': _image_data_uri(start_image_path),
-                             'end_image_url': _image_data_uri(end_image_path)}, prompt, aspect_ratio)
-
-    def submit_multi_image_to_video(self, image_paths: List[str], prompt: str,
-                                    aspect_ratio: Optional[str] = None, count: int = 1) -> str:
-        """Видео по референсам — у Veo 3.1 до 3 картинок."""
-        refs = [_image_data_uri(p) for p in list(image_paths)[:3]]
-        return self._submit({'reference_image_urls': refs}, prompt, aspect_ratio)
-
-    def submit_multi_image_to_video_from_ref_dir(self, ref_dir: str, prompt: str,
-                                                 aspect_ratio: Optional[str] = None, count: int = 1) -> str:
-        paths = [str(p) for p in sorted(Path(ref_dir).iterdir(), key=lambda p: p.name.lower())
-                 if p.is_file() and p.suffix.lower() in MIME_TYPES]
-        if not paths:
-            raise FileNotFoundError(f"No reference images found in {ref_dir}")
-        return self.submit_multi_image_to_video(paths, prompt, aspect_ratio, count)
 
     def submit_upsample_video(self, *_a, **_kw) -> str:
         raise VeoNonStopError("Апскейл видео у RoyalTechno не поддерживается — выключите его в настройках видео")

@@ -30,6 +30,9 @@ API: https://api.varag.video/v1, заголовок `X-API-Key: mk_…`.
   6. Сбой опроса или скачивания не повод заново заказывать генерацию — опрашиваем
      тот же id. Таймаут ожидания — с hard-cancel, чтобы повтор стадии не удвоил расход.
   7. 401/402/403 и дневная квота выключают ключ (или вид генерации) до конца прогона.
+  8. У видео отрезается начало (TRIM_START_SEC): первые ~8 кадров сервис почти дословно
+     повторяет исходную картинку, а потом рывком переходит к своей версии сцены (бывает и
+     смена плана). Ролик приходит длиннее сцены — склейка всё равно отрезает хвост.
 """
 from __future__ import annotations
 
@@ -38,6 +41,8 @@ import io
 import logging
 import os
 import random
+import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -72,6 +77,8 @@ HARD_CANCEL_IDS = 200              # потолок сервиса на один
 MAX_ATTEMPTS = 6                   # повторы POST на 429 TOO_MANY_REQUESTS / 503 / сеть
 FINAL_STATES = ('ready', 'declined', 'failed', 'cancelled')
 _USER_AGENT = 'BegoFrame/1.0 (+varag)'
+TRIM_START_SEC = 0.33              # правило 8: 8 кадров при 24 к/с (шов — на 6–8-м кадре)
+_NO_WINDOW = {'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}
 
 
 class VaragFatalError(VeoNonStopError):
@@ -142,6 +149,27 @@ def _image_payload(path: str) -> tuple:
                 im = im.resize((max(1, im.width * 3 // 4), max(1, im.height * 3 // 4)))
         mime = 'image/jpeg'
     return base64.b64encode(raw).decode('ascii'), mime
+
+
+def _trim_start(src: Path, dst: Path) -> None:
+    """Записать в `dst` ролик без первых TRIM_START_SEC (правило 8).
+
+    Не вышло — кладём ролик как есть: рывок в начале хуже потерянного клипа не бывает.
+    """
+    cmd = [shutil.which('ffmpeg') or 'ffmpeg', '-v', 'error', '-y', '-nostdin', '-i', str(src),
+           '-ss', f'{TRIM_START_SEC:.3f}', '-map', '0:v:0', '-map', '0:a?',
+           '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '12', '-pix_fmt', 'yuv420p',
+           '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', '-f', 'mp4', str(dst)]
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace',
+                             timeout=300, **_NO_WINDOW)
+        if res.returncode == 0 and _verify_video_integrity(dst):
+            return
+        logging.warning("VARAG: начало ролика не отрезано (%s), оставляю как есть",
+                        (res.stderr or '').strip()[-300:])
+    except (OSError, subprocess.SubprocessError) as exc:
+        logging.warning("VARAG: начало ролика не отрезано (%s), оставляю как есть", exc)
+    shutil.copyfile(src, dst)
 
 
 class _KeyState:
@@ -534,11 +562,9 @@ class VaragClient:
 
     # --------------------------------------------------------------- картинки
     def generate_banana(self, prompt: str, output_path: str, aspect_ratio: Optional[str] = None,
-                        num_images: int = 1, model_key: Optional[str] = None,
-                        reference_images: Optional[List[Dict[str, str]]] = None,
-                        use_all_ref_images: bool = False) -> str:
+                        num_images: int = 1, model_key: Optional[str] = None) -> str:
         """Картинка по тексту (POST /image/generate). Имя и параметры — для совместимости
-        со стадиями: модель у VARAG не выбирается, референсы не используются."""
+        со стадиями: модель у VARAG не выбирается."""
         aspect = self._aspect(aspect_ratio)
         jid = self._submit('image', 'image/generate', {'prompt': self._prompt(prompt, aspect),
                                                        'aspect_ratio': aspect})
@@ -586,15 +612,6 @@ class VaragClient:
             'prompt': self._prompt(prompt, aspect), 'image_base64': b64, 'image_mime': mime,
             'aspect_ratio': aspect})
 
-    def submit_batch_frame(self, *_a, **_kw) -> str:
-        raise VeoNonStopError("VARAG не умеет переход между двумя кадрами")
-
-    def submit_multi_image_to_video(self, *_a, **_kw) -> str:
-        raise VeoNonStopError("Видео по референсам через VARAG в программе не подключено")
-
-    def submit_multi_image_to_video_from_ref_dir(self, *_a, **_kw) -> str:
-        raise VeoNonStopError("Видео по референсам через VARAG в программе не подключено")
-
     def submit_upsample_video(self, *_a, **_kw) -> str:
         raise VeoNonStopError("Апскейл видео у VARAG не поддерживается — выключите его в настройках видео")
 
@@ -613,10 +630,15 @@ class VaragClient:
         if not url:
             raise VeoNonStopError(f"VARAG download {task_id}: нет ссылки (задача не готова?)")
         out = Path(output_path)
-        self._download(task_id, url, out)
-        if not _verify_video_integrity(out):
-            out.unlink(missing_ok=True)
-            raise VeoNonStopError(f"VARAG download {task_id}: файл не прошёл проверку ffprobe")
+        raw_path = out.with_name(out.stem + '.varag')
+        try:
+            self._download(task_id, url, raw_path)
+            if not _verify_video_integrity(raw_path):
+                raise VeoNonStopError(f"VARAG download {task_id}: файл не прошёл проверку ffprobe")
+            with atomic_target(out) as tmp:
+                _trim_start(raw_path, tmp)
+        finally:
+            raw_path.unlink(missing_ok=True)
         with self._state.lock:
             self._state.jobs.pop(task_id, None)
         logging.info("VARAG video %s -> %s", task_id, output_path)

@@ -44,13 +44,13 @@ if _agent_dir not in sys.path:
 
 try:  # те же классы исключений, что ловят стадии (veo_motion/veo_stills импортируют их так же)
     from veo_client import (
-        BananaResult, MIME_TYPES, VeoNonStopError, VeoNonStopGenerationError,
+        BananaResult, VeoNonStopError, VeoNonStopGenerationError,
         VeoNonStopRateLimitError, VeoNonStopTimeoutError, _image_to_base64,
         _verify_video_integrity,
     )
 except ImportError:                                               # pragma: no cover
     from units.veo_client import (
-        BananaResult, MIME_TYPES, VeoNonStopError, VeoNonStopGenerationError,
+        BananaResult, VeoNonStopError, VeoNonStopGenerationError,
         VeoNonStopRateLimitError, VeoNonStopTimeoutError, _image_to_base64,
         _verify_video_integrity,
     )
@@ -259,28 +259,6 @@ class VertexClient:
                              count: int = 1, duration=None) -> str:
         return self._submit_video({'prompt': prompt}, self._video_params(aspect_ratio, count, duration))
 
-    def submit_batch_frame(self, start_image_path: str, end_image_path: str, prompt: str,
-                           aspect_ratio: Optional[str] = None, count: int = 1, duration=None) -> str:
-        """Переход «первый кадр → последний кадр» (image + lastFrame)."""
-        instance = {'prompt': prompt, 'image': self._image_obj(start_image_path),
-                    'lastFrame': self._image_obj(end_image_path)}
-        return self._submit_video(instance, self._video_params(aspect_ratio, count, duration))
-
-    def submit_multi_image_to_video(self, image_paths: List[str], prompt: str,
-                                    aspect_ratio: Optional[str] = None, count: int = 1) -> str:
-        """Видео по референсам (до 3 картинок). Поддержку проверяет сам Vertex."""
-        refs = [{'image': self._image_obj(p), 'referenceType': 'asset'} for p in list(image_paths)[:3]]
-        params = self._video_params(aspect_ratio, count, 8)      # с референсами — только 8 секунд
-        return self._submit_video({'prompt': prompt, 'referenceImages': refs}, params)
-
-    def submit_multi_image_to_video_from_ref_dir(self, ref_dir: str, prompt: str,
-                                                 aspect_ratio: Optional[str] = None, count: int = 1) -> str:
-        paths = [str(p) for p in sorted(Path(ref_dir).iterdir(), key=lambda p: p.name.lower())
-                 if p.is_file() and p.suffix.lower() in MIME_TYPES]
-        if not paths:
-            raise FileNotFoundError(f"No reference images found in {ref_dir}")
-        return self.submit_multi_image_to_video(paths, prompt, aspect_ratio, count)
-
     def submit_upsample_video(self, *_a, **_kw) -> str:
         raise VeoNonStopError("Апскейл видео в Vertex не поддерживается — выключите его в настройках видео")
 
@@ -380,11 +358,8 @@ class VertexClient:
         raise VeoNonStopGenerationError(f"Vertex Gemini Image не вернул картинку: {reason or 'пустой ответ'}")
 
     def generate_banana(self, prompt: str, output_path: str, aspect_ratio: Optional[str] = None,
-                        num_images: int = 1, model_key: Optional[str] = None,
-                        reference_images: Optional[List[Dict[str, str]]] = None,
-                        use_all_ref_images: bool = False) -> str:
-        """Картинка только по тексту. Имя и параметры с референсами оставлены для совместимости
-        со стадиями: Vertex референсы не использует, `reference_images` игнорируется."""
+                        num_images: int = 1, model_key: Optional[str] = None) -> str:
+        """Картинка только по тексту. Имя и параметры оставлены для совместимости со стадиями."""
         model = self.image_model
         logging.info("Vertex image: model=%s aspect=%s", model, aspect_ratio)
         if _is_gemini_image(model):

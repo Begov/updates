@@ -92,8 +92,7 @@ def archive_previous_run(project_dir, printer: Optional[Callable[[str], None]] =
 
     Картинки и видео привязаны к номерам клипов плана: новый план с теми же номерами
     получил бы чужие кадры. Переносятся: generated/, vid_img/, vid_img_cinai/, mograph/,
-    montage_plan.json, промпты, адаптированные промпты, список параллакса и собранный
-    ролик. Аудио, расшифровка, стайлгайд, обложка, логотип и журналы остаются.
+    montage_plan.json, промпты, адаптированные промпты и собранный ролик. Аудио, расшифровка, стайлгайд, обложка, логотип и журналы остаются.
     Ничего не удаляется. None — переносить нечего.
     """
     import datetime as _dt
@@ -104,7 +103,7 @@ def archive_previous_run(project_dir, printer: Optional[Callable[[str], None]] =
     archive = project / f"old_{_dt.datetime.now():%Y%m%d_%H%M%S}"
     archive.mkdir()
     items = [project / d for d in MEDIA_DIRS + ('mograph',)]
-    items += [project / 'montage_plan.json', project / 'parallax_plan.json', project / f"{project.name}.mp4"]
+    items += [project / 'montage_plan.json', project / f"{project.name}.mp4"]
     items += sorted(project.glob('*_prompts_*.txt')) + sorted(project.glob('*_veo_adapt_*.txt'))
     moved = []
     for item in items:

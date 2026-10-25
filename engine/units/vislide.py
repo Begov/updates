@@ -21,9 +21,6 @@ from typing import Iterable, List, Optional, Sequence
 
 IMAGE_EXTS = ('.png', '.jpg', '.jpeg', '.webp')
 VIDEO_EXTS = ('.mp4', '.mov')
-# режимы видео, которые оживляют готовую картинку; t2v картинок не ждёт,
-# и слайдам там взяться неоткуда
-IMAGE_VIDEO_MODES = ('i2v', 'first_last', 'veo_i2v', 'keyframes')
 
 
 def interval_from_env() -> int:
