@@ -14,7 +14,7 @@ from pathlib import Path
 
 from .. import catalog, paths
 from ..i18n import T, tr
-from .defaults import image_provider, source_mix
+from .defaults import MIX_FIXED, MIX_KEYS, image_provider, mix_active, source_mix
 
 
 def _b(value) -> str:
@@ -66,6 +66,7 @@ def stage_env(v: dict) -> dict:
     m["VIDEO_LIVE_ANIMATE"] = m["BEGO_LIVE_ANIMATE"]
     # доли источников — из блока «Состав видео» (проценты от всех клипов)
     mix = source_mix(v)
+    m["BEGO_SOURCE_MIX_FIXED"] = ",".join(key for key in (*mix_active(v), "ai") if v.get(MIX_FIXED[key]))
     stock = mix["mix_stock_video"] + mix["mix_stock_photo"]
     # сток: ноль в доле = стадия выключена целиком
     sources = [name for name, key in (("local", "stock_src_local"), ("pexels", "stock_src_pexels"),
@@ -124,7 +125,7 @@ def stage_env(v: dict) -> dict:
 
 
 def cinai_video(v: dict) -> bool:
-    """Видео делает CinAI (бесплатные модели), а не VeoNonStop / Vertex / RoyalTechno / VARAG."""
+    """Видео делает CinAI (бесплатные модели), а не VeoNonStop / Vertex / RoyalTechno."""
     return v.get("video_provider") == "cinai" and v.get("video_mode") != "skip"
 
 
@@ -149,7 +150,7 @@ def cinai_video_env(v: dict) -> dict:
 
 
 def own_video_provider(v: dict) -> str:
-    """Свой клиент видео на маршруте VeoNonStop ('vertex', 'royaltechno', 'varag') или ''."""
+    """Свой клиент видео на маршруте VeoNonStop ('vertex', 'royaltechno') или ''."""
     provider = v.get("video_provider")
     return provider if provider in catalog.OWN_VIDEO_PROVIDERS else ""
 
@@ -161,14 +162,6 @@ def cheapvibe_env(v: dict) -> dict:
         "CHEAPVIBE_IMAGE_SIZE": catalog.cheapvibe_size(v["veo_ratio"], v["cheapvibe_size"]),
         "CHEAPVIBE_IMAGE_QUALITY": catalog.cheapvibe_quality(v["cheapvibe_model"], v["cheapvibe_quality"]),
         "CHEAPVIBE_IMAGE_PARALLEL": str(_clamp(v["cheapvibe_parallel"], 1, 16)),
-    }
-
-
-def varag_env(v: dict) -> dict:
-    """Потоки VARAG (картинки и видео) -> env. Модель и длину клипа VARAG не принимает."""
-    return {
-        "VARAG_IMAGE_PARALLEL": str(_clamp(v["varag_image_parallel"], 1, 16)),
-        "VARAG_VIDEO_PARALLEL": str(_clamp(v["varag_video_parallel"], 1, 16)),
     }
 
 
@@ -185,12 +178,11 @@ def defaults_env(v: dict) -> dict:
         "PIPELINE_VISLIDE_INTERVAL": str(v["vislide_interval"]),
         "VIDEO_CLIP_MIN_DURATION": str(v["clip_min"]),
         "VIDEO_CLIP_MAX_DURATION": str(v["clip_max"]),
-        # Vertex, CheapVibeCode и VARAG движок знает как «veononstop» + провайдер: так работают все
+        # Vertex и CheapVibeCode движок знает как «veononstop» + провайдер: так работают все
         # готовые маршруты
         "PIPELINE_IMG_GEN": "veononstop" if image_provider(v) else v["img_gen"],
         "BEGO_IMAGE_PROVIDER": image_provider(v),
         **cheapvibe_env(v),
-        **varag_env(v),
         "BEGO_VIDEO_PROVIDER": own_video_provider(v),
         "ROYALTECHNO_VIDEO_PARALLEL": str(v["royaltechno_video_parallel"]),
         "VERTEX_IMAGE_MODEL": v["vertex_image_model"],
@@ -216,8 +208,7 @@ def defaults_env(v: dict) -> dict:
         "VEONONSTOP_MAX_SILENT_CYCLES": str(v["veo_max_silent_cycles"]),
         "VEONONSTOP_FAST_CENSOR": v["veo_fast_censor"],
         # «Длительность под сцену»: VeoNonStop и Vertex заказывают клип длиной со сцену,
-        # CinAI — тоже (у бесплатных моделей действует в t2v); RoyalTechno всегда 8 с,
-        # VARAG длину не принимает
+        # CinAI — тоже (у бесплатных моделей действует в t2v); RoyalTechno всегда 8 с.
         "VEONONSTOP_CUSTOM_DURATION": _on(v["custom_duration"]),
         "CINAI_VIDEO_DIRECT_TIMING": "1" if v["custom_duration"] else "0",
         "BEGO_IMGGEN_KEY_SLOT": str(v["veo_imggen_key"]),
@@ -272,14 +263,14 @@ def post_action_for(v: dict) -> str:
     ig = str(v.get("img_gen") or "skip")
     vm = str(v.get("video_mode") or "skip")
     action = "skip"
-    if ig in ("cinai", "veononstop", "vertex", "cheapvibe", "varag") and vm == "i2v":
+    if ig in ("cinai", "veononstop", "vertex", "cheapvibe") and vm == "i2v":
         action = "veo_i2v"
     elif vm == "t2v":
         action = "t2v"
     # Без видео делаем КАРТИНКИ: слайдшоу или видеогенерация выключена
     if v.get("clip_mode") == "slideshow" or vm == "skip":
         action = {"veononstop": "imggen", "vertex": "imggen", "cheapvibe": "imggen",
-                  "varag": "imggen", "cinai": "cinai"}.get(ig, "skip")
+                  "cinai": "cinai"}.get(ig, "skip")
     return action
 
 
@@ -361,19 +352,17 @@ def common_env(v: dict, post_action: str, settings_source: str = "pipeline") -> 
     """
     env: dict = {}
     ig = v["img_gen"]
-    routed_img = image_provider(v)          # vertex / cheapvibe / varag / ''
-    own_vid = own_video_provider(v)        # vertex / royaltechno / varag / ''
+    routed_img = image_provider(v)          # vertex / cheapvibe / ''
+    own_vid = own_video_provider(v)        # vertex / royaltechno / ''
     vid_parallel = {"vertex": v["vertex_video_parallel"],
-                    "royaltechno": v["royaltechno_video_parallel"],
-                    "varag": v["varag_video_parallel"]}.get(own_vid, v["veo_parallel"])
+                    "royaltechno": v["royaltechno_video_parallel"]}.get(own_vid, v["veo_parallel"])
     if routed_img:
         ig = "veononstop"          # движок: маршрут VeoNonStop + свой клиент (см. BEGO_IMAGE_PROVIDER)
     env.update({
         "VEONONSTOP_MAX_PARALLEL": str(v["veo_parallel"]),
         "VEONONSTOP_ASPECT_RATIO": v["veo_ratio"],
         # «Длительность под сцену»: VeoNonStop и Vertex заказывают клип длиной со сцену,
-        # CinAI — тоже (у бесплатных моделей действует в t2v); RoyalTechno всегда 8 с,
-        # VARAG длину не принимает
+        # CinAI — тоже (у бесплатных моделей действует в t2v); RoyalTechno всегда 8 с.
         "VEONONSTOP_CUSTOM_DURATION": _on(v["custom_duration"]),
         "CINAI_VIDEO_DIRECT_TIMING": "1" if v["custom_duration"] else "0",
         "ZOOM_SUPERSAMPLE": str(v["zoom_supersample"]),
@@ -399,12 +388,12 @@ def common_env(v: dict, post_action: str, settings_source: str = "pipeline") -> 
         "VERTEX_VIDEO_RESOLUTION": v["vertex_video_resolution"],
         "VERTEX_VIDEO_PARALLEL": str(v["vertex_video_parallel"]),
         **cheapvibe_env(v),
-        **varag_env(v),
         "BEGO_INFLIGHT_MODE": "1" if v["inflight_mode"] else "0",
         "PIPELINE_IMG_GEN": ig,
         # режим видео — из формы, а не из engine/.env: по нему движок решает, разрешена ли
         # нейрогенерация и нужна ли очередь видео (см. units/source_quota.py)
         "PIPELINE_VIDEO_MODE": v["video_mode"],
+        "BEGO_PIPELINE_GENERATION_AVAILABLE": "1" if post_action != "skip" else "0",
         "BEGO_PROMPT_TARGET": "t2v" if post_action == "t2v" else "image",
         "VEONONSTOP_QUOTA_FALLBACK_T2V": _on(v["veo_quota_t2v_fallback"]),
         "CINAI_MODEL": v["cinai_model"],
@@ -438,7 +427,7 @@ def common_env(v: dict, post_action: str, settings_source: str = "pipeline") -> 
     if v["clip_mode"] == "vislide":
         env["BEGO_VISLIDE_INTERVAL"] = str(v["vislide_interval"])
     if routed_img:
-        # Vertex, CheapVibeCode и VARAG генерируют картинки только по тексту: референсы им не передаются
+        # Vertex и CheapVibeCode генерируют картинки только по тексту: референсы им не передаются
         env["VEONONSTOP_IMGGEN_MODE"] = "banana"
         env["VEONONSTOP_QUOTA_FALLBACK_T2V"] = _on(False)   # их квоту через API не узнать — запасного пути нет
     elif ig == "veononstop":
@@ -457,11 +446,23 @@ def common_env(v: dict, post_action: str, settings_source: str = "pipeline") -> 
 DIRECTION_ONLY_ENV = frozenset({
     "GPT_MODEL", "GPT_PASS2_CHUNK_SIZE", "GPT_PASS2_PARALLEL",
     "ASSEMBLYAI_LANGUAGE_CODE", "INTRO_BLOCK_DURATION", "INTRO_CLIP_MIN_DURATION",
-    "INTRO_CLIP_MAX_DURATION", "VIDEO_CLIP_MIN_DURATION", "VIDEO_CLIP_MAX_DURATION",
+    "INTRO_CLIP_MAX_DURATION", "VIDEO_CLIP_MIN_DURATION", "VIDEO_CLIP_MAX_DURATION", "BEGO_SOURCE_MIX_FIXED",
 })
 # Переменные, которые читает только склейка (она берёт их отдельно, см. `concat_inputs`)
 CONCAT_ONLY_ENV = frozenset({"ZOOM_SUPERSAMPLE", "SUBTITLE_PHRASE_UNIT", "SUBTITLE_PHRASE_LEN",
                              "INFOGRAPHIC_STATIC_CONCAT", "BEGO_SETTINGS_SOURCE"})
+
+
+_MIX_PROJECT_KEYS = (*MIX_KEYS, *MIX_FIXED.values(), "stock_enabled", "stock_src_local",
+                     "stock_src_pexels", "stock_src_pixabay", "infographic_enabled", "motion_enabled",
+                     "clip_mode", "vislide_interval", "intro_duration")
+
+
+def mix_project_values(v: dict) -> dict:
+    """Слепок состава на момент режиссуры."""
+    if not any(v.get(MIX_FIXED[key]) for key in (*mix_active(v), "ai")):
+        return {}
+    return {key: v[key] for key in _MIX_PROJECT_KEYS if key in v}
 
 
 def generation_inputs(v: dict) -> dict:
@@ -569,6 +570,7 @@ def build_run(v: dict, source: Path, binding: FileBinding, python: str,
         "video_mode": v["video_mode"],
         "video_engine": "cinai" if cinai_video(v) else "veononstop",
         "language": v["language"],
+        "source_mix": mix_project_values(v),
         "concat": concat_section(v),
     }
     env["BEGO_PIPELINE_CONFIG_JSON"] = json.dumps(pipe_cfg, ensure_ascii=False)

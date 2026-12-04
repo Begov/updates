@@ -1374,18 +1374,27 @@ def process_video(input_file, output_file, target_duration, encoder_type, codec,
 def _resolve_clip_source(clip):
     """Find the preferred source for a montage clip in the current project."""
     clip_id = clip['id']
+    still_exts = ('png', 'jpg', 'jpeg', 'webp', 'bmp', 'tiff', 'tif')
+    video_exts = ('mp4', 'mov')
+    exts = video_exts + still_exts
+    if clip.get('mix_keep_source'):
+        if clip.get('source') in ('stock_photo', 'infographic'):
+            exts = still_exts
+        elif clip.get('source') in ('stock_video', 'motion_graphics'):
+            exts = video_exts
     for fmt in (f'{clip_id:03d}', str(clip_id)):
-        for ext in ('mp4', 'mov', 'png', 'jpg', 'jpeg', 'webp', 'bmp', 'tiff', 'tif'):
+        for ext in exts:
             candidate = Path('vid_img') / f'{fmt}.{ext}'
             if candidate.exists():
                 return str(candidate)
 
     clip_file = clip.get('file')
     if clip_file and Path(clip_file).exists():
-        return clip_file
+        if not clip.get('mix_keep_source') or Path(clip_file).suffix.lower()[1:] in exts:
+            return clip_file
 
     for fmt in (f'{clip_id:03d}', str(clip_id)):
-        for ext in ('png', 'jpg', 'jpeg', 'webp', 'bmp', 'tiff', 'tif'):
+        for ext in (ext for ext in still_exts if ext in exts):
             candidate = Path('generated') / f'{fmt}.{ext}'
             if candidate.exists():
                 return str(candidate)
@@ -1407,6 +1416,8 @@ def _resolve_clip_parts(clip):
 
     Возвращает список путей либо пустой список, когда сцена из одного файла.
     """
+    if clip.get('mix_keep_source') and clip.get('source') in ('stock_photo', 'infographic'):
+        return []
     parts = clip.get('parts')
     resolved = []
     if isinstance(parts, (list, tuple)) and parts:
@@ -2080,6 +2091,14 @@ def main():
         print(f"❌ Ошибка загрузки плана: {e}")
         sys.exit(1)
 
+    if plan.get('source_mix_quota') or plan.get('source_mix_invalid'):
+        from helpers.concat_guard import fixed_mix_status
+
+        mix_error = fixed_mix_status(Path(args.plan).parent, plan)
+        if mix_error:
+            logger.error(mix_error)
+            sys.exit(1)
+
     clips = plan.get('clips', [])
     if not clips:
         logger.error("Нет clips в плане")
@@ -2284,6 +2303,11 @@ def main():
                 output_file = temp_dir / f"processed_{clip_id}.mp4"
                 if not check_processed_file(output_file):
                     return (clip_id, None, None)
+                if clip.get('mix_keep_source'):
+                    sources = _resolve_clip_parts(clip) or [_resolve_clip_source(clip)]
+                    cached_at = output_file.stat().st_mtime_ns
+                    if any(not source or Path(source).stat().st_mtime_ns > cached_at for source in sources):
+                        return (clip_id, None, "source changed")
                 actual_dur = get_video_duration(output_file)
                 if abs(actual_dur - target_duration) >= 0.1:
                     return (clip_id, None, None)
@@ -2424,7 +2448,9 @@ def main():
                             actual_dur = process_video(
                                 source_file, str(output_file), adjusted_target,
                                 encoder_type, codec, args.bitrate, **_clip_kwargs)
-                        if actual_dur is None:
+                        fixed_video = clip.get('mix_keep_source') and clip.get('source') in (
+                            'stock_video', 'motion_graphics')
+                        if actual_dur is None and not fixed_video:
                             for _fallback_img in _iter_clip_still_fallbacks(clip_id, source_file):
                                 logger.warning(
                                     f"Clip {clip_id}: source {source_file} failed; "
@@ -2446,7 +2472,7 @@ def main():
                                 if actual_dur is not None:
                                     break
 
-                        if actual_dur is None:
+                        if actual_dur is None and not clip.get('mix_keep_source'):
                             for _neighbor_source, _use_last_frame in _iter_neighbor_sources(
                                 corrected_clips, clip_idx, existing_files
                             ):
@@ -2470,6 +2496,8 @@ def main():
                                     break
 
                         if actual_dur is None:
+                            if clip.get('mix_keep_source'):
+                                raise RuntimeError(f"Клип {clip_id}: не удалось обработать медиа фиксированной доли")
                             raise RuntimeError(
                                 f"Clip {clip_id}: no usable source or neighboring frame for recovery"
                             )

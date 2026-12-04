@@ -2059,16 +2059,13 @@ def build_clients(active_keys: List[int], *, no_cancel: bool = False) -> List[Di
 
     Возвращает список словарей `{client, mp, sem, sem_slots, label}`.
     """
-    # Провайдер видео — Vertex AI, RoyalTechno или VARAG: один клиент вместо ключей VeoNonStop.
+    # Провайдер видео — Vertex AI или RoyalTechno: один клиент вместо ключей VeoNonStop.
     from units.vertex_client import build_vertex_cfg, vertex_selected
     if vertex_selected('video'):
         return build_vertex_cfg('video')
     from units.royaltechno_client import build_royaltechno_cfg, royaltechno_selected
     if royaltechno_selected():
         return build_royaltechno_cfg()
-    from units.varag_client import build_varag_cfg, varag_selected
-    if varag_selected('video'):
-        return build_varag_cfg('video')
 
     _KEY_DEFS = [
         (config.VEONONSTOP_API_KEY,   config.VEONONSTOP_MAX_PARALLEL,   config.VEONONSTOP_KEY1_NAME or 'Key1', config.VEONONSTOP_API_BASE),

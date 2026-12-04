@@ -244,7 +244,7 @@ def apply_intro_gate(montage_path, sources, start_sec: float, *,
 
     gated = []
     for clip in clips:
-        if clip.get('source') not in wanted:
+        if clip.get('source') not in wanted or clip.get('mix_keep_source') or clip.get('mix_avoid_ai'):
             continue
         if float(clip.get('startTime', 0) or 0) >= float(start_sec):
             continue

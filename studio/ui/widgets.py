@@ -669,7 +669,7 @@ CARD_ICONS = {
     "render_concat": ("CAMERA",), "cp_projects": ("FOLDER",), "cp_stages": ("DEVELOPER_TOOLS", "SETTING"),
     "cp_queue": ("HISTORY",), "cp_finalize": ("SEND",), "set_look": ("PALETTE",), "set_updates": ("UPDATE", "SYNC"), "set_codex": ("ROBOT",),
     "set_cinai": ("CLOUD",), "set_ai": ("CHAT",), "set_veo": ("VIDEO",), "set_vertex": ("CLOUD",),
-    "set_cheapvibe": ("PHOTO",), "set_varag": ("SEND",),
+    "set_cheapvibe": ("PHOTO",),
     "set_stock": ("LIBRARY",),
 }
 

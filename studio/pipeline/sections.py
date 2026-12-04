@@ -31,16 +31,6 @@ CHEAPVIBE_MODEL_TIP = T(
     "• GPT Image 2 — the OpenAI model (gpt-image-2).\n"
     "The charge depends on quality — it is shown under quality.\n"
     "The key is in Settings → CheapVibeCode.")
-VARAG_IMAGE_NOTE = T(
-    "Модель выбирает сам сервис, картинки строятся только по тексту. Ключ mk_… — в «Настройках» → VARAG.",
-    "The service picks the model; images are made from text only. The mk_… key is in Settings → VARAG.")
-VARAG_PARALLEL_TIP = T(
-    "Сколько задач держать одновременно. Потолок — слоты вашего тарифа VARAG: больше не пойдёт,\n"
-    "лишнее подождёт своей очереди. На тарифе chain картинки и видео делят одни слоты.",
-    "How many jobs to keep at once. Capped by your VARAG plan's slots: more won't run, the extra\n"
-    "waits its turn. On the chain plan images and video share the same slots.")
-
-
 FRAME_FORMAT_TIP = T(
     "Формат кадра всего ролика: 16:9 — горизонталь (YouTube), 9:16 — вертикаль (Shorts/Reels/TikTok).\n"
     "Он один для картинок, инфографики, ремиксера, видео и склейки — меняется во всех блоках\n"
@@ -372,7 +362,6 @@ def _infographics(page):
                     Note(None, dynamic=lambda v: catalog.cheapvibe_cost_note(
                         v.get("infographic_cheapvibe_model"), v.get("infographic_cheapvibe_quality"))),
                 ], visible=lambda v: v.get("infographic_provider") == "cheapvibe", indent=0),
-                Note(VARAG_IMAGE_NOTE, visible=lambda v: v.get("infographic_provider") == "varag"),
                 Group(None, [
                     F("infographic_cinai_model", "seg", T("Модель", "Model"),
                       T("Только бесплатные модели — безлимитные на тарифе CinAI.",
@@ -434,14 +423,12 @@ def _images(page):
                 "• VeoNonStop — модели Banana.\n"
                 "• Vertex — Google Vertex AI (модели Banana).\n"
                 "• CheapVibeCode — GPT Image 2 по API (оплата токенами).\n"
-                "• VARAG — картинки по тексту через Inflight API (квота тарифа).\n"
                 "• CinAI — генерация Studio.\n"
                 "• Пропустить — не генерировать (для t2v, где видео делается прямо из текста).",
                 "What generates scene images:\n"
                 "• VeoNonStop — Banana models.\n"
                 "• Vertex — Google Vertex AI (Banana models).\n"
                 "• CheapVibeCode — GPT Image 2 via API (paid in tokens).\n"
-                "• VARAG — text-to-image via the Inflight API (plan quota).\n"
                 "• CinAI — Studio generation.\n"
                 "• Skip — don't generate (for t2v where video is made from text)."),
               options=catalog.IMAGE_PROVIDERS + [("skip", T("Пропустить", "Skip"))]),
@@ -494,10 +481,6 @@ def _images(page):
                 Note(None, dynamic=lambda v: catalog.cheapvibe_cost_note(v.get("cheapvibe_model"),
                                                                         v.get("cheapvibe_quality"))),
             ], visible=lambda v: v.get("img_gen") == "cheapvibe", indent=0),
-            Group(None, [
-                Note(VARAG_IMAGE_NOTE),
-                F("varag_image_parallel", "int", T("Потоков", "Threads"), VARAG_PARALLEL_TIP, lo=1, hi=16),
-            ], visible=lambda v: v.get("img_gen") == "varag", indent=0),
             Group(None, [
                 F("cinai_model", "seg", T("Модель", "Model"),
                   T("Только бесплатные модели — безлимитные на тарифе CinAI.",
@@ -561,7 +544,6 @@ def _video(page):
               T("Чем генерировать видео:\n• VeoNonStop — сервис VeoNonStop.\n"
                 "• Vertex — Google Vertex AI (Veo 3.1 / 3 / 2). Ключ и PROJECT_ID — в «Настройках».\n"
                 "• RoyalTechno — Veo 3.1 (720p, клип 8 с), $0.02 за клип. Ключ — в «Настройках».\n"
-                "• VARAG — видео через Inflight API (квота тарифа). Ключ — в «Настройках».\n"
                 "• CinAI — видеомодели CinAI: безлимитные, по квоте и за кредиты (см. подсказку к модели).\n"
                 "  Сессия — в «Настройках».\n"
                 "• Пропустить — видео не генерировать: картинки остаются статикой, склейка добавит им\n"
@@ -569,7 +551,6 @@ def _video(page):
                 "What generates video:\n• VeoNonStop — the VeoNonStop service.\n"
                 "• Vertex — Google Vertex AI (Veo 3.1 / 3 / 2). Key and PROJECT_ID are in Settings.\n"
                 "• RoyalTechno — Veo 3.1 (720p, 8 s clip), $0.02 per clip. Key is in Settings.\n"
-                "• VARAG — video via the Inflight API (plan quota). Key is in Settings.\n"
                 "• CinAI — CinAI video models: unlimited, quota and credit ones (see the model tooltip).\n"
                 "  Session is in Settings.\n"
                 "• Skip — don't generate video: images stay still, the render adds motion (Ken Burns)."),
@@ -612,14 +593,6 @@ def _video(page):
                     "never above 20): more is not faster, the extra just waits in the queue."),
                   lo=1, hi=20),
             ], visible=lambda v: not _video_off(v) and v.get("video_provider") == "royaltechno", indent=0,
-                enabled=_video_used),
-            Group(None, [
-                Note(T("Модель и длину клипа выбирает сам сервис: «Длительность под сцену» здесь не действует,\n"
-                       "лишнее склейка подрежет.",
-                       "The service picks the model and clip length: 'Duration per scene' does not apply here,\n"
-                       "the render trims the extra.")),
-                F("varag_video_parallel", "int", T("Потоков", "Threads"), VARAG_PARALLEL_TIP, lo=1, hi=16),
-            ], visible=lambda v: not _video_off(v) and v.get("video_provider") == "varag", indent=0,
                 enabled=_video_used),
             Group(None, [
                 F("cinai_video_model", "seg", T("Модель", "Model"),

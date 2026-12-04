@@ -1,7 +1,7 @@
 """Запуск стадий вне очереди конвейера («Отдельные стадии» и «Довести проект»).
 
-Все настройки берутся из ПОСЛЕДНИХ значений формы «Конвейер»: ни диалогов, ни
-собственных копий параметров. Окружение движка строится той же функцией
+Настройки берутся из формы «Конвейер». При доводке фиксированный состав
+восстанавливается из проекта. Окружение движка строится той же функцией
 `runplan.common_env`, что и для очереди конвейера, поэтому стадии ведут себя так же,
 как внутри конвейера.
 """
@@ -17,7 +17,9 @@ from .. import catalog, engine_link, paths  # noqa: F401 — engine_link кла�
 from ..i18n import T, tr
 from .defaults import image_provider
 from units.source_ledger import VIDEO_SKIP_SOURCES, clip_media_ready    # engine в sys.path — см. engine_link
-from .runplan import apply_env, common_env, concat_command, concat_section, post_action_for, stage_env
+from .runplan import (apply_env, common_env, concat_command, concat_section, mix_project_values,
+                      post_action_for, stage_env)
+from helpers.concat_guard import clip_media_exists, load_project_config
 
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
 
@@ -26,6 +28,16 @@ IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
 def values_of(app) -> dict:
     """Текущие значения формы «Конвейер» (страница создаётся при необходимости)."""
     return copy.deepcopy(app.page("pipeline").store.values)
+
+
+def project_values(v: dict, project: Path) -> dict:
+    """При доводке сохраняем фиксированные доли проекта и набор его источников."""
+    project_config = load_project_config(project)
+    saved = project_config.get("source_mix") if isinstance(project_config, dict) else None
+    if not isinstance(saved, dict):
+        return v
+    return {**v, **{key: value for key, value in mix_project_values(saved).items()
+                    if key in v and type(value) is type(v[key])}}
 
 
 def job_env(v: dict) -> dict:
@@ -41,24 +53,22 @@ def process_env(v: dict) -> dict:
 
 
 def is_routed_image(v: dict) -> bool:
-    """Картинки делает свой клиент (Vertex, CheapVibeCode, VARAG) на маршруте VeoNonStop."""
+    """Картинки делает свой клиент (Vertex, CheapVibeCode) на маршруте VeoNonStop."""
     return bool(image_provider(v))
 
 
 def image_workers(v: dict) -> int:
-    key = {"vertex": "vertex_image_parallel", "cheapvibe": "cheapvibe_parallel",
-           "varag": "varag_image_parallel"}.get(image_provider(v), "veo_imggen_parallel")
+    key = {"vertex": "vertex_image_parallel", "cheapvibe": "cheapvibe_parallel"}.get(image_provider(v), "veo_imggen_parallel")
     return int(v[key])
 
 
 def own_video(v: dict) -> bool:
-    """Видео делает свой клиент (Vertex, RoyalTechno, VARAG): без ключей-слотов и апскейла VeoNonStop."""
+    """Видео делает свой клиент (Vertex, RoyalTechno): без ключей-слотов и апскейла VeoNonStop."""
     return v.get("video_provider") in catalog.OWN_VIDEO_PROVIDERS
 
 
 def video_workers(v: dict) -> int:
-    key = {"vertex": "vertex_video_parallel", "royaltechno": "royaltechno_video_parallel",
-           "varag": "varag_video_parallel"}.get(v.get("video_provider"), "veo_parallel")
+    key = {"vertex": "vertex_video_parallel", "royaltechno": "royaltechno_video_parallel"}.get(v.get("video_provider"), "veo_parallel")
     return int(v[key])
 
 
@@ -122,7 +132,7 @@ def direct_job(v: dict, project: Path) -> tuple[dict, dict] | None:
         conf.update(VIDEO_CLIP_MIN_DURATION=int(v["clip_min"]), VIDEO_CLIP_MAX_DURATION=int(v["clip_max"]))
     args = {"transcription": str(project / "transcription.json"), "style": style, "project_dir": str(project),
             "name": project.name, "two_pass": two_pass, "prompts_only": False, "resume_path": None,
-            "adapt_sg": bool(v.get("sg_adapt"))}
+            "adapt_sg": bool(v.get("sg_adapt")), "source_mix": mix_project_values(v)}
     return args, conf
 
 
@@ -140,7 +150,7 @@ def imagegen_job(v: dict, project: Path) -> tuple[dict, dict] | None:
     elif ig == "cinai":
         args = {"engine": "cinai", "project_dir": str(project), "model": v["cinai_model"], "aspect": v["veo_ratio"],
                 "quality": v["cinai_quality"], "parallel": int(v["cinai_parallel"])}
-    else:                                               # VeoNonStop, Vertex, CheapVibeCode, VARAG — один маршрут движка
+    else:                                               # VeoNonStop, Vertex, CheapVibeCode — один маршрут движка
         mode = "banana"                                 # у VeoNonStop только Banana
         conf["VEONONSTOP_BANANA_MODEL"] = v["veo_banana_model"]
         args = {"engine": "veononstop", "project_dir": str(project), "mode": mode,
@@ -210,7 +220,10 @@ def _clip_ids(directory: Path, exts, min_bytes: int = 1, parts: bool = False) ->
 def _plan_clips(project: Path) -> list | None:
     try:
         plan = json.loads((project / "montage_plan.json").read_text(encoding="utf-8-sig"))
-        clips = plan.get("montage_plan", plan).get("clips")
+        plan = plan.get("montage_plan", plan)
+        if plan.get("source_mix_invalid"):
+            return None
+        clips = plan.get("clips")
         return clips if isinstance(clips, list) and clips else None
     except (OSError, ValueError, AttributeError):
         return None
@@ -246,16 +259,22 @@ def resume_plan(project: Path, v: dict) -> Resume:
     src = {i: str(c.get("source") or "") for i, c in by_id.items()}
 
     # внешние источники и инфографика: у клипа должен быть свой файл
-    ext_missing = [i for i, c in by_id.items()
-                   if src[i] in VIDEO_SKIP_SOURCES and not clip_media_ready(project, c)]
+    def external_ready(clip: dict) -> bool:
+        if clip.get("mix_keep_source"):
+            return (clip.get("source") not in {"stock_pending", "motion_graphics_pending"}
+                    and clip_media_exists(project, clip))
+        return clip_media_ready(project, clip)
+
+    ext_missing = [i for i, c in by_id.items() if src[i] in VIDEO_SKIP_SOURCES and not external_ready(c)]
     # нейрокадры: картинка (если картинки не «Пропустить») и видео (если видео включено)
     ai_ids = [i for i in by_id if src[i] not in VIDEO_SKIP_SOURCES]
     miss_img = []
-    if v["img_gen"] != "skip":
+    action = post_action_for(v)
+    if action in ("imggen", "cinai", "veo_i2v"):
         have_img = _clip_ids(project / "generated", IMAGE_EXTS)
         miss_img = [i for i in ai_ids if i not in have_img]
     miss_vid = []
-    if video_mode_of(v) is not None:
+    if action in ("veo_i2v", "t2v"):
         vid_ids = ai_ids
         if v.get("clip_mode") == "vislide" and video_mode_of(v) != "t2v":
             # вислайд: видео нужно только оживляемым клипам, остальные — слайды
@@ -293,7 +312,7 @@ def finish_settings(v: dict, project: Path, stages: list[str]) -> dict:
     """Настройки для `finish_runner.py`. Остальное (провайдеры, модели, потоки, источники кадра)
     приходит окружением запуска — тем же `common_env`, что у конвейера."""
     return {
-        "project": str(project), "stages": stages,
+        "project": str(project), "stages": stages, "source_mix": mix_project_values(v),
         # режиссура
         "dir_gpt_model": v["gpt_model"],
         "dir_gpt_chunk_size": int(v["gpt_chunk_size"]) if v.get("pass2_chunk_enabled") else 0,

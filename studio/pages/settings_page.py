@@ -94,18 +94,6 @@ SECTIONS = [
             T("Необязательно. Пусто — https://api.royaltechno.cc.",
               "Optional. Empty — https://api.royaltechno.cc.")),
     ]),
-    ("varag", T("VARAG", "VARAG"), "◆", [
-        fld("VARAG_API_KEY", "VARAG API key",
-            T("Ключ mk_… сервиса VARAG (Inflight API): картинки и видео. Что доступно — картинки,\n"
-              "видео или оба — решает тариф ключа. Конвейер → Генерация картинок / Генерация видео /\n"
-              "Инфографика → VARAG.",
-              "VARAG (Inflight API) mk_… key: images and video. The key's plan decides what is\n"
-              "available — images, video or both. Pipeline → Image generation / Video generation /\n"
-              "Infographics → VARAG."), S),
-        fld("VARAG_API_BASE", T("Адрес API", "API address"),
-            T("Необязательно. Пусто — https://api.varag.video/v1.",
-              "Optional. Empty — https://api.varag.video/v1.")),
-    ]),
     ("stock", T("Сток", "Stock"), "▦", [
         fld("PEXELS_API_KEY", "Pexels API key",
             T("Бесплатно: pexels.com/api. Если ключ указан, Pexels ищет через API,\n"

@@ -252,10 +252,10 @@ class ControlPage(QWidget):
         status.addWidget(self.busy, 1)
         self.stop_btn = button(T("Стоп", "Stop"), "danger",
                                T("Прибить все процессы Панели и снять серверные задачи всех провайдеров:\n"
-                                 "VeoNonStop — на всех ключах, VARAG — все задачи ключа, RoyalTechno — запущенные\n"
+                                 "VeoNonStop — на всех ключах, RoyalTechno — запущенные\n"
                                  "программой. Работает и когда ничего не запущено (зависшие задачи на сервере).",
                                  "Kill all Panel processes and cancel server tasks of every provider:\n"
-                                 "VeoNonStop — on all keys, VARAG — all tasks of the key, RoyalTechno — those started\n"
+                                 "VeoNonStop — on all keys, RoyalTechno — those started\n"
                                  "by the app. Works even when nothing runs (stuck server tasks)."), self.stop_tasks)
         status2.add(self.stop_btn)
         status2.add(button(T("Перезапуск ключа", "Restart key"), "small",
@@ -579,12 +579,13 @@ class ControlPage(QWidget):
         return card
 
     def finalize(self) -> None:
-        """«Довести проект»: продолжить с того места, где остановился, по последним настройкам «Конвейера»."""
+        """«Довести проект»: продолжить с сохранённым составом при фиксированных долях."""
         p = self.selected_project()
         if not p:
             return
         title = tr(T("Довести проект", "Finish the project"))
         v = self._pipe_values()
+        v = stages.project_values(v, p)
         plan = stages.resume_plan(p, v)
         if plan.blocked:
             QMessageBox.warning(self, title, plan.notes[0])

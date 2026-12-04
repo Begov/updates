@@ -211,12 +211,11 @@ def main():
     ]
 
     clients_cfg: List[Dict] = []
-    # Свой провайдер видео (Vertex / RoyalTechno / VARAG) — ключи VeoNonStop не поднимаем
+    # Свой провайдер видео (Vertex / RoyalTechno) — ключи VeoNonStop не поднимаем
     # вовсе: иначе ниже на них ушла бы чистка «зомби-задач».
     from units.vertex_client import vertex_selected as _vx_sel
     from units.royaltechno_client import royaltechno_selected as _rt_sel
-    from units.varag_client import varag_selected as _vg_sel
-    _own_provider = _vx_sel('video') or _rt_sel() or _vg_sel('video')
+    _own_provider = _vx_sel('video') or _rt_sel()
     for label, api_key, mp_default, base_url in ([] if _own_provider else ALL_KEY_CONFIGS):
         if not api_key:
             continue
@@ -231,9 +230,6 @@ def main():
     from units.royaltechno_client import build_royaltechno_cfg, royaltechno_selected
     if royaltechno_selected():
         clients_cfg = build_royaltechno_cfg()
-    from units.varag_client import build_varag_cfg, varag_selected
-    if varag_selected('video'):
-        clients_cfg = build_varag_cfg('video')
 
     if not clients_cfg:
         print(f"[ERROR] No valid keys configured for slot={slot}")

@@ -870,7 +870,7 @@ def generate_all_images(
     Batch-генерация изображений через VeoNonStop (Imagen 3.5 / Banana Pro).
 
     Args:
-        client_provider: чем генерировать — 'veononstop' | 'vertex' | 'cheapvibe' | 'varag'. None —
+        client_provider: чем генерировать — 'veononstop' | 'vertex' | 'cheapvibe'. None —
                         как у основных картинок (BEGO_IMAGE_PROVIDER). Явный провайдер нужен
                         стадиям со своим выбором (инфографика): иначе её VeoNonStop ушёл бы
                         в провайдера основных картинок.
@@ -1033,10 +1033,9 @@ def generate_all_images(
         """
         cfgs: List[Dict[str, Any]] = []
         any_cancelled = False
-        # Провайдер картинок — Vertex AI, CheapVibeCode или VARAG: один клиент, ключи VeoNonStop не нужны.
+        # Провайдер картинок — Vertex AI или CheapVibeCode: один клиент, ключи VeoNonStop не нужны.
         from units.vertex_client import build_vertex_cfg
         from units.cheapvibe_client import build_cheapvibe_cfg
-        from units.varag_client import build_varag_cfg
         if _provider == 'vertex':
             cfgs = build_vertex_cfg('image', image_model=_client_opts.get('model'))
             active_keys = []
@@ -1044,8 +1043,6 @@ def generate_all_images(
             cfgs = build_cheapvibe_cfg(model=_client_opts.get('model'), size=_client_opts.get('size'),
                                        quality=_client_opts.get('quality'))
             active_keys = []
-        elif _provider == 'varag':
-            cfgs = build_varag_cfg('image')
             active_keys = []
         for idx in active_keys:
             key, mp_cfg, label, base_url = _KEY_DEFS[idx - 1]

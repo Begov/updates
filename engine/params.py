@@ -417,13 +417,6 @@ CHEAPVIBE_API_KEY = os.getenv('CHEAPVIBE_API_KEY', '').strip()
 ROYALTECHNO_API_KEY = os.getenv('ROYALTECHNO_API_KEY', '').strip()
 ROYALTECHNO_API_BASE = os.getenv('ROYALTECHNO_API_BASE', '').strip()
 ROYALTECHNO_VIDEO_PARALLEL = int(os.getenv('ROYALTECHNO_VIDEO_PARALLEL', '') or '4')
-# VARAG (Inflight API) — картинки и видео по ключу mk_…, units/varag_client.py.
-# Выбирается в «Генерации картинок» / «Инфографике» (BEGO_IMAGE_PROVIDER=varag) и
-# в «Генерации видео» (BEGO_VIDEO_PROVIDER=varag).
-VARAG_API_KEY = os.getenv('VARAG_API_KEY', '').strip()
-VARAG_API_BASE = os.getenv('VARAG_API_BASE', '').strip()
-VARAG_IMAGE_PARALLEL = int(os.getenv('VARAG_IMAGE_PARALLEL', '') or '4')
-VARAG_VIDEO_PARALLEL = int(os.getenv('VARAG_VIDEO_PARALLEL', '') or '4')
 CHEAPVIBE_API_BASE = (os.getenv('CHEAPVIBE_API_BASE', '').strip() or 'https://ru.cheapvibecode.ru/v1').rstrip('/')
 CHEAPVIBE_IMAGE_MODEL = os.getenv('CHEAPVIBE_IMAGE_MODEL', '').strip() or 'gpt-image-2'
 CHEAPVIBE_IMAGE_SIZE = os.getenv('CHEAPVIBE_IMAGE_SIZE', '').strip() or '1536x1024'
@@ -898,10 +891,10 @@ INFOGRAPHIC_RATIO_MAX = max(
     INFOGRAPHIC_RATIO_TARGET,
     min(1.0, float(os.getenv('INFOGRAPHIC_RATIO_MAX', '0.25'))),
 )
-# Separate image route (veononstop / vertex / cheapvibe / varag / cinai). This lets normal
+# Separate image route (veononstop / vertex / cheapvibe / cinai). This lets normal
 # artwork and information graphics use different models in one project.
 INFOGRAPHIC_IMG_PROVIDER = (os.getenv('INFOGRAPHIC_IMG_PROVIDER', 'veononstop') or 'veononstop').strip().lower()
-if INFOGRAPHIC_IMG_PROVIDER not in ('veononstop', 'vertex', 'cheapvibe', 'varag', 'cinai'):
+if INFOGRAPHIC_IMG_PROVIDER not in ('veononstop', 'vertex', 'cheapvibe', 'cinai'):
     INFOGRAPHIC_IMG_PROVIDER = 'veononstop'
 # Свои модели инфографики у Vertex и CheapVibeCode (ключи — общие, из «Настроек»)
 INFOGRAPHIC_VERTEX_MODEL = (os.getenv('INFOGRAPHIC_VERTEX_MODEL', '') or 'gemini-3.1-flash-lite-image').strip()

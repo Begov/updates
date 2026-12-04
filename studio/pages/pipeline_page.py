@@ -19,7 +19,7 @@ from .. import catalog, engine_link, envfile, paths, state, theme
 from ..i18n import T, tr
 from ..pipeline import runplan
 from ..pipeline.defaults import (
-    CHEAPVIBE_QUALITY_PAIRS, defaults, normalize_links, source_mix, sync_links, upgrade_values,
+    CHEAPVIBE_QUALITY_PAIRS, MIX_FIXED, defaults, normalize_links, source_mix, sync_links, upgrade_values,
 )
 from ..pipeline.runner import PipelineRunner
 from ..pipeline.runplan import FileBinding
@@ -527,7 +527,6 @@ class PipelinePage(QWidget):
                "vertex": f"Vertex · {dict(catalog.VERTEX_IMAGE_MODELS).get(v['vertex_image_model'], v['vertex_image_model'])}",
                "cheapvibe": f"CheapVibeCode · {dict(catalog.CHEAPVIBE_MODELS).get(v['cheapvibe_model'], v['cheapvibe_model'])}"
                             f" · {v['cheapvibe_size']} · {v['cheapvibe_quality']}",
-               "varag": f"VARAG · ×{v['varag_image_parallel']}",
                "cinai": f"CinAI · {v['cinai_model']}", "skip": tr(T("нет", "none"))}.get(v["img_gen"], v["img_gen"])
         if v["video_mode"] == "skip":
             video = tr(T("нет", "none"))
@@ -539,8 +538,6 @@ class PipelinePage(QWidget):
         elif v.get("video_provider") == "royaltechno":
             video = (f"RoyalTechno · Veo 3.1 720p · {v['video_mode']} · {v['veo_ratio']}"
                      f" · ×{v['royaltechno_video_parallel']}")
-        elif v.get("video_provider") == "varag":
-            video = f"VARAG · {v['video_mode']} · {v['veo_ratio']} · ×{v['varag_video_parallel']}"
         else:
             video = f"{v['video_mode']} · {v['veo_ratio']} · ×{v['veo_parallel']}"
         sg = Path(v["sg_global_path"]).name if v.get("sg_global_path") else tr(T("не выбран", "not set"))
@@ -768,6 +765,8 @@ class PipelinePage(QWidget):
             return
         base = defaults()
         values = {k: v for k, v in upgrade_values(dict(preset)).items() if k in base}
+        for key in MIX_FIXED.values():
+            values.setdefault(key, False)
         self._bulk_update(values)
         self.builder.refresh()
         self.log(tr(T(f"Пресет применён: {name}", f"Preset applied: {name}")), "SUCCESS")
@@ -854,6 +853,8 @@ class PipelinePage(QWidget):
             elif item.binding.preset and preset_store.get(item.binding.preset):
                 snap = self.store.snapshot()
                 preset = upgrade_values(dict(preset_store.get(item.binding.preset)))
+                for key in MIX_FIXED.values():
+                    preset.setdefault(key, False)
                 snap.update({k: v for k, v in preset.items() if k in snap})
                 tag = tr(T(f"пресет {item.binding.preset}", f"preset {item.binding.preset}"))
             else:

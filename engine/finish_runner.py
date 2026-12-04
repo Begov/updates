@@ -33,7 +33,7 @@ if sys.platform == "win32":
         pass
 
 import params as config  # noqa: E402
-from helpers.concat_guard import load_project_config, wait_ready  # noqa: E402
+from helpers.concat_guard import load_project_config, upsert_project_mix, wait_ready  # noqa: E402
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
 
@@ -93,6 +93,8 @@ def run_direction(project: Path, s: dict, prompts_only: bool) -> None:
     if not prompts_only:
         # план новый — картинки и видео прошлого плана ему не принадлежат: в old_<дата>/
         archive_previous_run(project, say)
+        if "source_mix" in s:
+            upsert_project_mix(project, s["source_mix"])
     if s.get("dir_adapt_sg") and style:
         from units.styleguide_adapter import adapt_style_guide
         say(f"SG Adapt: {project.name}…")

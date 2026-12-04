@@ -290,6 +290,8 @@ def run_motion_graphics_stage(project_dir, *, target_w: int = 1920, target_h: in
         return {'ok': 0, 'failed': 0, 'total': 0, 'error': 'montage_plan.json не найден'}
     fps = int(fps or getattr(config, 'VIDEO_FPS', 60) or 60)
     clips, theme = _load_clips(montage_path)
+    from units.source_quota import HOLD_SOURCE
+
     todo = []
     for clip in clips:
         try:
@@ -307,10 +309,12 @@ def run_motion_graphics_stage(project_dir, *, target_w: int = 1920, target_h: in
     log = lambda message: print(f"  [Motion graphics] {message}")  # noqa: E731
     try:
         if not remotion_setup.ensure(log):
-            # Без Remotion графику не сделать: отдаём клипы нейрогенерации сразу
-            apply_clip_source_delta(montage_path, {int(c['id']): {'source': None} for c in todo},
-                                    log=log)
-            log(f"Remotion не готов — {len(todo)} клип(ов) уйдут в нейрогенерацию")
+            # Фиксированные сцены сохраняют источник для повторного запуска.
+            delta = {int(c['id']): {'source': HOLD_SOURCE if c.get('mix_avoid_ai') else None}
+                     for c in todo if not c.get('mix_keep_source')}
+            apply_clip_source_delta(montage_path, delta, log=log)
+            log(f"Remotion не готов — {len(delta)} клип(ов) передано в добор, "
+                f"{len(todo) - len(delta)} ждут моушн-графику")
             return {'ok': 0, 'failed': len(todo), 'total': len(todo), 'error': 'remotion not ready'}
 
         fragments = _fragments(project)
@@ -334,9 +338,11 @@ def run_motion_graphics_stage(project_dir, *, target_w: int = 1920, target_h: in
                 return
             except Exception as exc:                          # noqa: BLE001
                 logger.exception("[mograph] клип %s не удался", cid)
-                log(f"клип {cid}: не вышло ({exc}) → нейрогенерация")
-                apply_clip_source_delta(montage_path, {cid: {'source': None, 'mograph_failed': str(exc)[:300]}},
-                                        log=log)
+                log(f"клип {cid}: не вышло ({exc})")
+                patch = {'mograph_failed': str(exc)[:300]}
+                if not clip.get('mix_keep_source'):
+                    patch['source'] = HOLD_SOURCE if clip.get('mix_avoid_ai') else None
+                apply_clip_source_delta(montage_path, {cid: patch}, log=log)
                 with lock:
                     result['failed'] += 1
                 return

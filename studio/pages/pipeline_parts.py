@@ -10,12 +10,14 @@ import sys
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtCore import QObject, QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QInputDialog,
+    QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QInputDialog,
     QLabel, QMessageBox, QProgressBar, QPushButton, QSizePolicy, QToolButton,
     QVBoxLayout, QWidget,
 )
+from qfluentwidgets import CheckBox
+
 from ..ui.widgets import LABEL_GAP, Combo, Toggle
 
 from .. import engine_link, paths, theme
@@ -23,7 +25,7 @@ from ..i18n import T, tr
 from ..services import monitors as mon
 from ..services import presets as preset_store
 from ..services import procs
-from ..pipeline.defaults import MIX_KEYS, mix_active
+from ..pipeline.defaults import MIX_FIXED, MIX_KEYS, mix_active
 from ..pipeline.defaults import source_mix as source_mix_values
 from ..ui.widgets import Chip, FlowBox, MixBar, button, label, repolish, set_tip
 
@@ -364,34 +366,33 @@ def source_mix(page) -> QWidget:
     lay.setContentsMargins(0, 0, 0, 0)
     lay.setSpacing(10)
     bar = MixBar()
-    tip_active = T("Тяните ручки между цветными частями. Доли — от всех клипов ролика, остаток уходит\n"
-                   "в нейрогенерацию. Доли стока и графики — предпочтение, а не квота: режиссёр берёт\n"
-                   "их только там, где они подходят сцене, и не больше заданного. Недобор займёт\n"
-                   "нейрогенерация. Если её в составе нет, режиссёр сам раскладывает оставшиеся сцены\n"
-                   "по подходящим источникам, а сцене, которой не подходит ничего, достаётся кадр соседа.",
-                   "Drag the handles between the coloured parts. Shares are of all clips in the video; the\n"
-                   "rest goes to AI generation. Stock and graphics shares are a preference, not a quota: the\n"
-                   "director uses them only where they suit the scene, and never above the share. AI\n"
-                   "generation fills the shortfall. Without AI generation the director assigns the remaining\n"
-                   "scenes to the sources that suit them, and a scene nothing suits gets a neighbouring shot.")
+    tip_active = T("Тяните ручки, чтобы изменить доли клипов. Остаток получает нейрогенерация.",
+                   "Drag the handles to change the clip shares. AI generation gets the remainder.")
+    tip_fixed = T("Зафиксировать долю этой категории при режиссуре. Доля округляется до целого клипа.\n"
+                  "Снимите галочку, чтобы использовать процент как пожелание.",
+                  "Require this share when assigning clips. The share is rounded to whole clips.\n"
+                  "Clear the checkbox to use the percentage as a preference.")
     tip_single = T("Весь ролик — нейрогенерация. Включите сток, инфографику или моушн-графику,\n"
                    "чтобы делить клипы между источниками.",
                    "The whole video is AI generation. Turn on stock, infographics or motion graphics\n"
                    "to split the clips between sources.")
     legend = FlowBox(spacing=8)            # подписи долей переносятся, а не распирают колонку
-    chips = {}
-    for key, _short, name, color in MIX_PARTS:
-        chip = Chip()
-        chip.setStyleSheet(f"QLabel {{ border-color: {theme.c(color)}; }}")
-        chip.setTextFormat(Qt.RichText)
-        chips[key] = (chip, name, color)
-        legend.add(chip)
+    checks = {}
+    for key, _short, name, _color in MIX_PARTS:
+        check = CheckBox()
+        set_tip(check, tip_fixed)
+        check.toggled.connect(lambda checked, field=MIX_FIXED[key]: page.store.update({field: checked}))
+        checks[key] = (check, name)
+        legend.add(check)
     lay.addWidget(bar)
+    lay.addSpacing(6)
+    lay.addWidget(label(T("Поставьте галочку, чтобы задать жёсткий лимит для категории.",
+                          "Check a category to make its share a hard limit."), "dim", wrap=True))
     lay.addWidget(legend)
 
     def show_legend(values: dict) -> None:
-        for key, (chip, name, color) in chips.items():
-            chip.setText(f"<span style='color:{theme.c(color)}'>●</span>&nbsp; {tr(name)} {values.get(key, 0)}%")
+        for key, (check, name) in checks.items():
+            check.setText(f"{tr(name)} {values.get(key, 0)}%")
 
     def render() -> None:
         v = page.store.values
@@ -401,8 +402,10 @@ def source_mix(page) -> QWidget:
         # одна часть (только нейрогенерация) — делить нечего, ползунок недоступен
         bar.setEnabled(len(active) > 1)
         set_tip(bar, tip_active if len(active) > 1 else tip_single)
-        for key, (chip, *_rest) in chips.items():
-            chip.setVisible(key in active)
+        for key, (check, _name) in checks.items():
+            check.setVisible(key in active)
+            with QSignalBlocker(check):
+                check.setChecked(bool(v.get(MIX_FIXED[key])))
         show_legend(mix)
 
     def commit(values: dict) -> None:
@@ -410,7 +413,7 @@ def source_mix(page) -> QWidget:
 
     bar.moved.connect(show_legend)
     bar.changed.connect(commit)
-    watched = set(MIX_KEYS) | {"stock_enabled", "infographic_enabled", "motion_enabled"}
+    watched = set(MIX_KEYS) | set(MIX_FIXED.values()) | {"stock_enabled", "infographic_enabled", "motion_enabled"}
     bind_signal(page.store.changed, lambda k, _v: render() if k in watched else None, box)
     render()
     return box

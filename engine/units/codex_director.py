@@ -376,6 +376,8 @@ class GptDirector:
             if not mp_path.exists():
                 raise FileNotFoundError(f"montage_plan.json не найден: {mp_path}")
             montage_plan = json.loads(mp_path.read_text(encoding='utf-8-sig'))
+            if montage_plan.get('source_mix_invalid'):
+                raise RuntimeError(montage_plan['source_mix_invalid'])
         else:
             # === PASS 1 — montage_plan.json ===
             montage_plan, mp_path = self._run_pass1(
@@ -1373,13 +1375,16 @@ class GptDirector:
             json.dumps(montage_plan, indent=2, ensure_ascii=False),
             encoding='utf-8'
         )
-        # «Состав видео» — предпочтение: разметку сводим с долями ДО Pass 2,
-        # чтобы промпты писались уже под итоговые метки (см. source_quota.py).
+        # Доли применяются до Pass 2, чтобы промпты соответствовали источникам.
+        from units.source_quota import enforce_source_mix, fixed_sources
         try:
-            from units.source_quota import enforce_source_mix
             if enforce_source_mix(mp_path, transcription).get('changed'):
                 montage_plan = json.loads(mp_path.read_text(encoding='utf-8-sig'))
         except Exception as exc:                       # noqa: BLE001
+            if fixed_sources():
+                montage_plan['source_mix_invalid'] = str(exc)
+                mp_path.write_text(json.dumps(montage_plan, indent=2, ensure_ascii=False), encoding='utf-8')
+                raise
             print(f"   ⚠️  Состав видео не применён: {exc}")
             logging.warning("enforce_source_mix failed: %s", exc, exc_info=True)
 

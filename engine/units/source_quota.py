@@ -1,26 +1,4 @@
-"""
-source_quota.py — «Состав видео»: доли источников как предпочтение режиссёру.
-
-Доли стока, инфографики и моушн-графики — ориентир, а не квота. Квоту пробовали
-(10.10.2026): недобор режиссёра добирался вторым запросом «выбери ещё N» и затем
-кодом равномерно по ролику. Число сходилось, но в ролик попадал сток, который
-сцене не подходит, — хуже, чем его отсутствие. Решает режиссёр: он помечает только
-то, что действительно подходит, а программа лишь сводит разметку с настройками.
-
-Здесь три вещи:
-  • `ai_share()` / `ai_allowed()` — сколько нейрогенерации заказано и можно ли её
-    вообще делать (доля > 0 и картинки или видео не «Пропустить»);
-  • `enforce_source_mix()` — после Pass 1 сводит разметку с долями:
-      – нейрогенерация в составе есть: лишнее сверх доли снимается, а недобор
-        остаётся нейрогенерации — непомеченные сцены и так уходят к ней;
-      – нейрогенерации нет: непомеченные сцены режиссёр вторым запросом сам
-        раскладывает по включённым источникам — по тому, что сцене подходит,
-        доли лишь подсказывают выбор между равными. Если не подходит ничего —
-        «удержание» (`filler_pending`): сцену закроет кадр соседнего клипа;
-  • `fill_without_ai()` — последний рубеж перед склейкой, когда нейрогенерация
-    запрещена: сцене без медиа отдаётся кадр соседнего клипа (дыр в ролике нет,
-    нейросеть не трогаем).
-"""
+"""Распределение клипов между источниками до написания промптов и добор медиа."""
 from __future__ import annotations
 
 import json
@@ -29,12 +7,13 @@ import math
 import os
 import shutil
 import subprocess
+from collections import Counter
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 import params as config
 from units.source_ledger import (COVER_SOURCES, INFOGRAPHIC_SOURCES, MOTION_GRAPHICS_SOURCES,
-                                 STOCK_SOURCES)
+                                 STOCK_SOURCES, FILLER_SOURCES, FALLBACK_SOURCES)
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +30,11 @@ _TITLES = {'stock': 'Сток', 'infographic': 'Инфографика', 'motion
 # её закроет кадр соседнего клипа (см. fill_without_ai и Pre-concat fallback).
 HOLD_SOURCE = 'filler_pending'
 _EPS = 0.005
+_FIXED_KEYS = {
+    'mix_stock_video': 'stock_video', 'mix_stock_photo': 'stock_photo',
+    'mix_infographic': 'infographic', 'mix_motion': 'motion_graphics', 'ai': 'ai',
+}
+_TITLES.update(stock_video='Сток-видео', stock_photo='Сток-фото', ai='Нейрогенерация')
 
 
 def _flag(name: str) -> bool:
@@ -81,6 +65,9 @@ def ai_share() -> float:
 
 def generation_available() -> bool:
     """Включена ли хоть одна нейрогенерация: картинки или видео не «Пропустить»."""
+    route = os.environ.get('BEGO_PIPELINE_GENERATION_AVAILABLE')
+    if route is not None:
+        return route == '1'
     img = (os.environ.get('PIPELINE_IMG_GEN') or getattr(config, 'PIPELINE_IMG_GEN', '')
            or 'veononstop').strip().lower()
     vid = (os.environ.get('PIPELINE_VIDEO_MODE') or getattr(config, 'PIPELINE_VIDEO_MODE', '')
@@ -91,6 +78,153 @@ def generation_available() -> bool:
 def ai_allowed() -> bool:
     """Можно ли отдавать сцены нейрогенерации (в т.ч. запасной догенерацией)."""
     return ai_share() > _EPS and generation_available()
+
+
+def fixed_sources() -> set[str]:
+    return {_FIXED_KEYS[key] for key in os.environ.get('BEGO_SOURCE_MIX_FIXED', '').split(',')
+            if key in _FIXED_KEYS}
+
+
+def _composition(split_stock: bool) -> dict[str, int]:
+    stock = round(_share('STOCK_RATIO_TARGET') * 100)
+    video = round(stock * _share('STOCK_VIDEO_SHARE'))
+    parts = ({'stock_video': video, 'stock_photo': stock - video} if split_stock else {'stock': stock})
+    parts['infographic'] = round(_share('INFOGRAPHIC_RATIO_TARGET') * 100)
+    parts['motion_graphics'] = round(_share('MOTION_GRAPHICS_RATIO_TARGET') * 100)
+    parts['ai'] = max(0, 100 - sum(parts.values()))
+    return parts
+
+
+def _clip_category(clip: dict, split_stock: bool, *, pending: bool = True) -> str:
+    source = clip.get('source') or ''
+    if source in FILLER_SOURCES or source in FALLBACK_SOURCES:
+        return 'hold'
+    if source in STOCK_SOURCES:
+        if source == 'stock_pending':
+            media = clip.get('stock_mix_media')
+            if split_stock and media in ('video', 'photo') and pending:
+                return f'stock_{media}'
+            return 'stock' if pending else 'pending'
+        return source if split_stock else 'stock'
+    if source in MOTION_GRAPHICS_SOURCES:
+        return 'motion_graphics' if pending or source == 'motion_graphics' else 'pending'
+    return 'infographic' if source in INFOGRAPHIC_SOURCES else 'ai'
+
+
+def _enforce_fixed_mix(plan: dict, work: list[dict], fixed: set[str], printer) -> dict:
+    split_stock = bool(fixed & {'stock_video', 'stock_photo'})
+    shares = _composition(split_stock)
+    total = sum(shares.values()) or 100
+    # Метод наибольших остатков: целые квоты для всех категорий в сумме дают число клипов.
+    divided = {key: divmod(len(work) * share, total) for key, share in shares.items()}
+    goals = {key: count for key, (count, _) in divided.items()}
+    for key in sorted(divided, key=lambda key: divided[key][1], reverse=True)[:len(work) - sum(goals.values())]:
+        goals[key] += 1
+
+    def group(key):
+        return 'stock' if key.startswith('stock_') else key
+
+    def eligible(clip, key):
+        return float(clip.get('startTime', 0) or 0) >= gates[key]
+
+    targets = source_targets()
+    available = {key for key, share in shares.items()
+                 if (group(key) in targets or (key == 'ai' and generation_available())) and share > 0}
+    for key in shares:
+        if key in fixed and goals[key] and key not in available:
+            raise RuntimeError(f"Состав видео: для категории «{_TITLES[key]}» требуется {goals[key]} "
+                               "клип(ов), но её источник выключен или не выбран.")
+
+    gate_names = {'stock': 'STOCK_START_SEC', 'infographic': 'INFOGRAPHIC_START_SEC',
+                  'motion_graphics': 'MOTION_GRAPHICS_START_SEC'}
+    gates = {key: float(getattr(config, gate_names.get(group(key), ''), 0) or 0) for key in shares}
+    preferred = [_clip_category(clip, split_stock) for clip in work]
+    remaining = dict(enumerate(work))
+    assigned = {}
+    counts = dict.fromkeys(shares, 0)
+    fixed_keys = [key for key in shares if key in fixed]
+    flexible = [key for key in shares if key in available and key not in fixed]
+
+    def assign(key, ids):
+        for index in ids:
+            assigned[index] = key
+            del remaining[index]
+            counts[key] += 1
+
+    def matches(index, key):
+        return preferred[index] == key or (preferred[index] == 'stock' and group(key) == 'stock')
+
+    # Сначала берём сцены с подходящей разметкой, чтобы дополнение квот не забрало их.
+    for key in fixed_keys:
+        candidates = [i for i, clip in remaining.items() if matches(i, key) and eligible(clip, key)]
+        assign(key, _spread(candidates, goals[key]))
+
+    for key in fixed_keys:
+        need = goals[key] - counts[key]
+        if need:
+            # Интро-гейт учитываем, пока он позволяет набрать обязательное число клипов.
+            candidates = sorted(remaining, key=lambda i: (not eligible(remaining[i], key), preferred[i] != 'ai'))
+            assign(key, candidates[:need])
+
+    for key in flexible:
+        if key != 'ai':
+            candidates = [i for i, clip in remaining.items() if matches(i, key) and eligible(clip, key)]
+            assign(key, _spread(candidates, goals[key]))
+
+    for index, clip in list(remaining.items()):
+        if 'ai' in flexible:
+            key = 'ai'
+        else:
+            candidates = [key for key in flexible if eligible(clip, key)] or flexible
+            weight = sum(shares[key] for key in candidates)
+            key = max(candidates, key=lambda key: len(work) * shares[key] / weight - counts[key],
+                      default='hold')
+        if key == 'hold':
+            assigned[index] = key
+        else:
+            assign(key, [index])
+
+    for index, clip in enumerate(work):
+        key = assigned[index]
+        group_key = group(key)
+        previous = _bucket_of(clip.get('source'))
+        clip.pop('stock_mix_media', None)
+        clip.pop('mix_keep_source', None)
+        clip.pop('mix_avoid_ai', None)
+        if previous != group_key:
+            clip.pop('mograph_brief', None)
+        if key == 'ai':
+            clip.pop('source', None)
+        elif key == 'hold':
+            clip['source'] = HOLD_SOURCE
+        else:
+            clip['source'] = _SOURCES[group_key][2]
+            if key in ('stock_video', 'stock_photo'):
+                clip['stock_mix_media'] = key.removeprefix('stock_')
+        # При фиксированной доле ИИ замена внешнего источника на ИИ меняет квоту.
+        if key in fixed:
+            clip['mix_keep_source'] = True
+        if key != 'ai' and 'ai' in fixed:
+            clip['mix_avoid_ai'] = True
+
+    quotas = {key: goals[key] for key in fixed_keys}
+    plan['source_mix_quota'] = quotas
+    parts = ', '.join(f"{_TITLES[key]} {quota} из {len(work)}" for key, quota in quotas.items())
+    printer(f"   [Состав] фиксированные доли: {parts}")
+    return {'changed': True, 'after': counts, 'fixed': quotas}
+
+
+def source_mix_error(plan: dict) -> str:
+    """Сверить закреплённые квоты с итоговой разметкой перед склейкой."""
+    quotas = plan.get('source_mix_quota') or {}
+    if not quotas:
+        return ''
+    split_stock = bool(quotas.keys() & {'stock_video', 'stock_photo'})
+    counts = Counter(_clip_category(clip, split_stock, pending=False)
+                     for clip in plan.get('clips', []) if clip.get('source') not in COVER_SOURCES)
+    differences = [f"{_TITLES[key]}: {counts[key]} из {quota}"
+                   for key, quota in quotas.items() if counts[key] != quota]
+    return ('Фиксированные доли не выполнены (' + ', '.join(differences) + ')') if differences else ''
 
 
 def _spread(items: List[Any], k: int) -> List[Any]:
@@ -185,14 +319,19 @@ def enforce_source_mix(montage_path: str | Path, transcription: Optional[Dict[st
     """Свести разметку Pass 1 с «Составом видео». Пишет план, возвращает сводку."""
     path = Path(montage_path)
     targets = source_targets()
+    fixed = fixed_sources()
     summary: Dict[str, Any] = {'changed': False}
-    if not targets or not path.exists():
+    if (not targets and not fixed) or not path.exists():
         return summary
     raw = json.loads(path.read_text(encoding='utf-8-sig'))
     plan = raw.get('montage_plan', raw) if isinstance(raw, dict) else raw
     clips = [c for c in (plan.get('clips') or []) if str(c.get('id', '')).lstrip('-').isdigit()]
     work = [c for c in clips if c.get('source') not in COVER_SOURCES]
     if not work:
+        return summary
+    if fixed:
+        summary = _enforce_fixed_mix(plan, work, fixed, printer)
+        path.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding='utf-8')
         return summary
 
     allowed_ai = ai_allowed()

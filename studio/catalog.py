@@ -15,7 +15,6 @@ IMAGE_PROVIDERS = [
     ("veononstop", "VeoNonStop"),
     ("vertex", "Vertex"),
     ("cheapvibe", "CheapVibeCode"),
-    ("varag", "VARAG"),
     ("cinai", "CinAI"),
 ]
 
@@ -47,8 +46,8 @@ VERTEX_VIDEO_MODEL = "veo-3.1-lite-generate-001"        # видео в Vertex �
 # Свои клиенты на маршруте VeoNonStop (BEGO_VIDEO_PROVIDER): у них нет ключей-слотов,
 # капчи и апскейла VeoNonStop, а число потоков — своё поле.
 VIDEO_PROVIDERS = [("veononstop", "VeoNonStop"), ("vertex", "Vertex"), ("royaltechno", "RoyalTechno"),
-                   ("varag", "VARAG"), ("cinai", "CinAI")]
-OWN_VIDEO_PROVIDERS = ("vertex", "royaltechno", "varag")
+                   ("cinai", "CinAI")]
+OWN_VIDEO_PROVIDERS = ("vertex", "royaltechno")
 # RoyalTechno: модель veo-3.1 в 720p — тариф «Veo 3.1», $0.02 за клип 8 с (1080p — $0.05)
 ROYALTECHNO_VIDEO_MODEL = "veo-3.1"
 VERTEX_RESOLUTIONS = [("", "720p"), ("1080p", "1080p")]
@@ -126,7 +125,7 @@ CINAI_REMIX_MODELS = [
     ("cinai-g-image", "CinGen Image 1.0"),
 ]
 # Формат кадра ролика — один на все генераторы (картинки, инфографика, ремиксер, видео, склейка).
-# Квадрат (1:1) убран: его не умеют видео CinAI и VARAG.
+# Квадрат (1:1) убран: его не умеют видео CinAI.
 FRAME_FORMATS = ["16:9", "9:16"]
 # Видео CinAI (движок сверяется с CINAI_VIDEO_MODELS в engine/params.py). Набор и порядок задал
 # пользователь 25.10.2026. На тарифе Starter: Veo 3.1 / 3.2 Fast — безлимит; Gemini Omni 1.1 Flash,

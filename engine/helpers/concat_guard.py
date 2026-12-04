@@ -17,13 +17,15 @@ IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
 MEDIA_EXTS = (".mp4", ".mov", ".mkv", ".avi", ".webm") + IMAGE_EXTS
 
 
-def load_clips(project: Path) -> list:
-    plan_path = Path(project) / "montage_plan.json"
+def load_plan(plan_path: Path) -> dict:
     if not plan_path.exists():
         raise FileNotFoundError(f"montage_plan.json not found: {plan_path}")
     data = json.loads(plan_path.read_text(encoding="utf-8-sig"))
-    plan = data.get("montage_plan", data)
-    return plan.get("clips", [])
+    return data.get("montage_plan", data)
+
+
+def load_clips(project: Path) -> list:
+    return load_plan(Path(project) / "montage_plan.json").get("clips", [])
 
 
 def _generated_image(project: Path, clip_id: int) -> Optional[Path]:
@@ -55,10 +57,28 @@ def clip_media_exists(project: Path, clip: dict) -> bool:
     return _generated_image(project, int(clip_id)) is not None
 
 
+def fixed_mix_status(project: Path, plan: dict) -> str:
+    if plan.get("source_mix_invalid"):
+        return str(plan["source_mix_invalid"])
+    if not plan.get("source_mix_quota"):
+        return ""
+    from units.source_quota import source_mix_error
+
+    missing = [c["id"] for c in plan.get("clips", [])
+               if c.get("mix_keep_source") and not clip_media_exists(project, c)]
+    if missing:
+        return f"Нет медиа для клипов с фиксированной долей: {missing[:12]}"
+    return source_mix_error(plan)
+
+
 def readiness(project: Path) -> tuple[bool, str]:
     """(готов ли, пояснение)."""
     project = Path(project)
-    clips = load_clips(project)
+    plan = load_plan(project / "montage_plan.json")
+    clips = plan.get("clips", [])
+    error = fixed_mix_status(project, plan)
+    if error:
+        return False, error
     if not clips:
         return False, "montage_plan has no clips"
     missing = []
@@ -77,8 +97,10 @@ def static_backfill(project: Path, log: Callable[[str, str], None]) -> list[int]
     """Закрыть оставшиеся пропуски ближайшей готовой картинкой и снять
     зависшие маркеры *_pending (конвейер завершён — их уже никто не снимет)."""
     project = Path(project)
-    clips = load_clips(project)
-    missing = [int(c["id"]) for c in clips if c.get("id") is not None and not clip_media_exists(project, c)]
+    plan = load_plan(project / "montage_plan.json")
+    clips = plan.get("clips", [])
+    missing = [int(c["id"]) for c in clips
+               if c.get("id") is not None and not c.get("mix_keep_source") and not clip_media_exists(project, c)]
     images = []
     for folder_name in ("generated", "vid_img"):
         folder = project / folder_name
@@ -112,10 +134,15 @@ def static_backfill(project: Path, log: Callable[[str, str], None]) -> list[int]
         cleared = []
         for clip in plan.get("clips", []):
             cid, src = clip.get("id"), clip.get("source")
-            if cid is None or not src or src == "infographic":
+            if cid is None or clip.get("mix_keep_source"):
                 continue
             cid = int(cid)
-            if cid in recovered or (src.endswith("_pending") and clip_media_exists(project, clip)):
+            if plan.get("source_mix_quota") and cid in recovered:
+                clip["source"] = "filler_photo"
+                cleared.append(cid)
+            elif src and src != "infographic" and not clip.get("mix_avoid_ai") and (
+                cid in recovered or (src.endswith("_pending") and clip_media_exists(project, clip))
+            ):
                 clip.pop("source", None)
                 cleared.append(cid)
         if cleared:
@@ -168,6 +195,16 @@ def load_project_config(project: Path) -> dict:
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
+
+
+def upsert_project_mix(project: Path, values: dict) -> None:
+    """Сохранить настройки состава при запуске новой режиссуры."""
+    cfg = load_project_config(project)
+    if not values and "source_mix" not in cfg:
+        return
+    cfg["source_mix"] = values
+    path = Path(project) / "pipeline_config.json"
+    path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def upsert_concat(project: Path, section: dict) -> None:

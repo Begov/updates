@@ -54,7 +54,6 @@ def cancel_server_tasks(only_veononstop: bool = False) -> None:
     """Снять серверные задачи всех провайдеров («Стоп»). Процессы к этому моменту уже убиты.
 
     • VeoNonStop — все задачи на каждом настроенном ключе;
-    • VARAG — все активные задачи ключа (hard-cancel {"all": true}), где бы они ни были запущены;
     • RoyalTechno — задачи из журнала (units/job_journal.py): снять можно только по id.
     У Vertex, CheapVibeCode и CinAI отмены в API нет — их запросы обрываются вместе с процессом.
 
@@ -83,13 +82,6 @@ def cancel_server_tasks(only_veononstop: bool = False) -> None:
         print(f"[WARN] VeoNonStop: {exc}")
 
     if not only_veononstop:
-        if getattr(config, "VARAG_API_KEY", ""):
-            try:
-                from units.varag_client import VaragClient
-                totals["VARAG"] = VaragClient(api_key=config.VARAG_API_KEY).hard_cancel_all()
-            except Exception as exc:  # noqa: BLE001
-                print(f"[WARN] VARAG cancel: {exc}")
-
         from units import job_journal
         rt_ids = job_journal.pending("royaltechno")
         if rt_ids and getattr(config, "ROYALTECHNO_API_KEY", ""):
@@ -154,6 +146,10 @@ def main() -> int:
             print("  Adapting style guide to current script...")
             style = adapt_style_guide(original_sg_path=style, project_dir=a["project_dir"],
                                       project_name=a.get("name", ""))
+        if not a.get("prompts_only") and "source_mix" in a:
+            from helpers.concat_guard import upsert_project_mix
+
+            upsert_project_mix(Path(a["project_dir"]), a["source_mix"])
         direct_project(a["transcription"], style, a["project_dir"], a.get("name", "Untitled"),
                        two_pass=bool(a.get("two_pass")), prompts_only=bool(a.get("prompts_only")),
                        resume_path=a.get("resume_path"))

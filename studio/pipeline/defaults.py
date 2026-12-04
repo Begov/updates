@@ -118,6 +118,8 @@ def defaults() -> dict:
                           "infographic_target": _float("INFOGRAPHIC_RATIO_TARGET", 0.15) * 100}))
 
     d["mix_motion"] = int(round(_float("MOTION_GRAPHICS_RATIO_TARGET", 0.10) * 100))
+    fixed = set(env_text("BEGO_SOURCE_MIX_FIXED", "").split(","))
+    d.update({mask: key in fixed for key, mask in MIX_FIXED.items()})
 
     # --------------------------------------------------------- моушн-графика
     d["motion_enabled"] = _bool("MOTION_GRAPHICS_ENABLED", False)
@@ -145,13 +147,12 @@ def defaults() -> dict:
                                          [m for m, _ in catalog.BANANA_MODELS], "GEM_PIX_2")
 
     # ------------------------------------------------------- картинки
-    # Vertex, CheapVibeCode и VARAG движок знает как «veononstop» + BEGO_IMAGE_PROVIDER: так работают
+    # Vertex и CheapVibeCode движок знает как «veononstop» + BEGO_IMAGE_PROVIDER: так работают
     # все готовые маршруты картинок, поэтому в .env они сохраняются именно так.
     provider = env_text("BEGO_IMAGE_PROVIDER", "")
     ig = provider if provider in ROUTED_IMAGE_PROVIDERS else str(cfg("PIPELINE_IMG_GEN", "veononstop"))
-    d["img_gen"] = _choice(ig, ("veononstop", "vertex", "cheapvibe", "varag", "cinai", "skip"),
+    d["img_gen"] = _choice(ig, (*(p for p, _ in catalog.IMAGE_PROVIDERS), "skip"),
                            "veononstop")
-    d["varag_image_parallel"] = max(1, min(16, _int("VARAG_IMAGE_PARALLEL", 4)))
     d["cheapvibe_size"] = _choice(str(cfg("CHEAPVIBE_IMAGE_SIZE", "1536x1024")),
                                   [s for s, _ in catalog.CHEAPVIBE_SIZES], "1536x1024")
     d["cheapvibe_model"] = _choice(str(cfg("CHEAPVIBE_IMAGE_MODEL", "gpt-image-2")),
@@ -169,7 +170,6 @@ def defaults() -> dict:
     d["cinai_video_model"] = _choice(video_model, [m for m, _ in catalog.CINAI_VIDEO_MODELS],
                                      catalog.CINAI_VIDEO_MODELS[0][0])
     d["royaltechno_video_parallel"] = max(1, min(20, _int("ROYALTECHNO_VIDEO_PARALLEL", 4)))
-    d["varag_video_parallel"] = max(1, min(16, _int("VARAG_VIDEO_PARALLEL", 4)))
     d["vertex_video_resolution"] = _choice(str(cfg("VERTEX_VIDEO_RESOLUTION", "")),
                                            [m for m, _ in catalog.VERTEX_RESOLUTIONS], "")
     d["vertex_video_parallel"] = max(1, _int("VERTEX_VIDEO_PARALLEL", 2))
@@ -305,11 +305,11 @@ def sync_video_skip(values: dict) -> dict:
 
 # Провайдеры картинок со своим клиентом, но движком VeoNonStop: интерфейс ставит
 # PIPELINE_IMG_GEN=veononstop и BEGO_IMAGE_PROVIDER=<провайдер>, клиент подменяет стадия.
-ROUTED_IMAGE_PROVIDERS = ("vertex", "cheapvibe", "varag")
+ROUTED_IMAGE_PROVIDERS = ("vertex", "cheapvibe")
 
 
 def image_provider(v: dict) -> str:
-    """Провайдер картинок поверх маршрута VeoNonStop ('vertex', 'cheapvibe', 'varag') или ''."""
+    """Провайдер картинок поверх маршрута VeoNonStop ('vertex', 'cheapvibe') или ''."""
     ig = v.get("img_gen")
     return ig if ig in ROUTED_IMAGE_PROVIDERS else ""
 
@@ -317,6 +317,7 @@ def image_provider(v: dict) -> str:
 # ------------------------------------------------------- состав видео
 # Доли источников задаются в процентах от всех клипов; остаток — нейрогенерация.
 MIX_KEYS = ("mix_stock_video", "mix_stock_photo", "mix_infographic", "mix_motion")
+MIX_FIXED = {key: f"{key}_fixed" for key in (*MIX_KEYS, "ai")}
 _LEGACY_MIX = ("stock_ratio", "stock_video_share", "infographic_target")
 
 
@@ -426,10 +427,14 @@ def upgrade_values(values: dict) -> dict:
     for key in ("vertex_image_model", "infographic_vertex_model"):
         if key in values and values[key] not in vertex_models:
             values[key] = catalog.VERTEX_IMAGE_RENAMED.get(values[key], catalog.VERTEX_IMAGE_DEFAULT)
-    # FastGen убран: картинки и инфографика -> VeoNonStop, его настройки больше не нужны
-    for key in ("img_gen", "infographic_provider"):
-        if values.get(key) == "fastgen":
+    # Старые пресеты могут ссылаться на провайдеров, убранных из каталога.
+    for key, providers in (("img_gen", catalog.IMAGE_PROVIDERS + [("skip", "")]),
+                           ("infographic_provider", catalog.IMAGE_PROVIDERS),
+                           ("video_provider", catalog.VIDEO_PROVIDERS + [("skip", "")])):
+        if key in values and values[key] not in {provider for provider, _ in providers}:
             values[key] = "veononstop"
+    for key in ("varag_image_parallel", "varag_video_parallel"):
+        values.pop(key, None)
     for key in ("fastgen_model", "infographic_fastgen_model", "fastgen_api_key", "fastgen_parallel",
                 "fg_quota_veo_fallback", "veo_quota_fg_fallback"):
         values.pop(key, None)

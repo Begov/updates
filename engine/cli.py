@@ -343,7 +343,7 @@ def _run_infographic_images(p_dir: str, clip_ids: list[int] | None = None) -> di
     # сцены пришли сюда фолбэком из архивов) — берём ПЕРВЫЙ доступный
     # генератор картинок с моделью из настроек (требование пользователя 26.08).
     # Без этого такие сцены оставались без исполнителя.
-    if provider not in ('veononstop', 'vertex', 'cheapvibe', 'varag', 'cinai'):
+    if provider not in ('veononstop', 'vertex', 'cheapvibe', 'cinai'):
         for _cand, _ready in (
             ('cinai', bool(getattr(config, 'CINAI_ACCESS_TOKEN', ''))),
             ('veononstop', _veo_slot_key_present()),
@@ -394,14 +394,6 @@ def _run_infographic_images(p_dir: str, clip_ids: list[int] | None = None) -> di
                 client_options={'model': getattr(config, 'INFOGRAPHIC_CHEAPVIBE_MODEL', None),
                                 'size': getattr(config, 'INFOGRAPHIC_CHEAPVIBE_SIZE', None),
                                 'quality': getattr(config, 'INFOGRAPHIC_CHEAPVIBE_QUALITY', None)},
-            )
-        elif provider == 'varag':
-            if not getattr(config, 'VARAG_API_KEY', ''):
-                raise RuntimeError("VARAG_API_KEY is not configured")
-            result = veo_generate_all_images(
-                project_dir=p_dir, mode='banana', clip_ids=target_ids, aspect_ratio=ar,
-                include_infographics=True,
-                client_provider='varag',
             )
         elif provider == 'cinai':
             if not getattr(config, 'CINAI_ACCESS_TOKEN', ''):
@@ -454,25 +446,26 @@ def _run_infographic_images(p_dir: str, clip_ids: list[int] | None = None) -> di
                 _tried.add(_next)
                 print(f"  [Infographic] запасной {_next} тоже не смог: {_exc2}")
         else:
-            # Все генераторы легли. Сцены уходят в Pre-concat fallback
-            # (`fallback_pending`): генераторы их пропускают, а перед склейкой
-            # fallback закроет их обычной картинкой или кадром соседа.
-            print("  [Infographic] ни один генератор не отработал — "
-                  "сцены уйдут в добор перед склейкой (fallback_pending)")
-            try:
-                from units.source_ledger import apply_clip_source_delta
+            from helpers.concat_guard import load_clips
+            from units.source_ledger import apply_clip_source_delta
+            from units.source_quota import HOLD_SOURCE
 
-                apply_clip_source_delta(
-                    Path(p_dir) / 'montage_plan.json',
-                    {int(cid): {'source': 'fallback_pending',
-                                'infographic_failed': True}
-                     for cid in target_ids},
-                    log=lambda message: print(f"  [Infographic] {message}"),
-                )
+            delta = {}
+            try:
+                for clip in load_clips(Path(p_dir)):
+                    cid = clip.get('id')
+                    if str(cid).isdigit() and int(cid) in target_ids and not clip.get('mix_keep_source'):
+                        cid = int(cid)
+                        delta[cid] = {'source': HOLD_SOURCE if clip.get('mix_avoid_ai') else 'fallback_pending',
+                                      'infographic_failed': True}
+                apply_clip_source_delta(Path(p_dir) / 'montage_plan.json', delta,
+                                        log=lambda message: print(f"  [Infographic] {message}"))
             except Exception as _delta_exc:          # noqa: BLE001
                 print(f"  [Infographic] не смог отдать сцены добору: {_delta_exc}")
+            print(f"  [Infographic] ни один генератор не отработал — {len(delta)} сцен(ы) в добор, "
+                  f"{len(target_ids) - len(delta)} ждут инфографику")
             return {'generated': 0, 'failed': len(target_ids), 'results': [],
-                    'error': str(exc), 'returned_to_fallback': list(target_ids)}
+                    'error': str(exc), 'returned_to_fallback': list(delta)}
 
     materialize_static_images(p_dir)
     print(f"  [Infographic] Done: {result.get('generated', 0)} images -> generated/ + vid_img/")
@@ -492,6 +485,17 @@ def _run_post_pipeline_silent(
         prompt_mode: 'single' (один промпт на все) или 'perclip' (оригинальные промпты)
         use_codex_adapt: GPT-адаптация промптов для VEO i2v
     """
+    project = Path(project_dir)
+
+    def verify_fixed_mix() -> None:
+        from helpers.concat_guard import fixed_mix_status, load_plan
+
+        plan_path = project / 'montage_plan.json'
+        if plan_path.is_file():
+            error = fixed_mix_status(project, load_plan(plan_path))
+            if error:
+                raise RuntimeError(error)
+
     if not action:
         return
     if action == 'skip':
@@ -504,6 +508,7 @@ def _run_post_pipeline_silent(
             )
         )
         if not external_stages_enabled:
+            verify_fixed_mix()
             return
         print("  [Silent] Neural generation skipped; running enabled external/static stages")
 
@@ -545,6 +550,7 @@ def _run_post_pipeline_silent(
     # промпту из Pass 2 (промпты пишутся и для помеченных клипов —
     # STOCK_PROMPT_FALLBACK / REAL_PHOTO_PROMPT_FALLBACK).
     _stock_thread = None
+    _stock_retry_safe = True
     _stock_holder = [None]
     if os.environ.get('STOCK_ENABLED', 'false').lower() in ('1', 'true', 'yes'):
         try:
@@ -706,7 +712,7 @@ def _run_post_pipeline_silent(
     def _wait_stock(*, label="i2v"):
         """Стоп + join фоновой стоковой стадии. Вызывается перед всем, что пишет
         в vid_img/ или читает montage_plan для генерации."""
-        nonlocal _stock_thread
+        nonlocal _stock_thread, _stock_retry_safe
         if _stock_thread is None:
             return
         if _stock_thread.is_alive():
@@ -765,6 +771,7 @@ def _run_post_pipeline_silent(
                 print("  [Stock] wait expired; unresolved clips go to fallback")
                 _stages_stop.set()
                 _stock_thread.join(timeout=15)
+            _stock_retry_safe = not _stock_thread.is_alive()
         st = _stock_holder[0]
         if isinstance(st, dict) and not st.get('error') and st.get('total'):
             from units.source_quota import ai_allowed as _ws_ai2
@@ -1541,8 +1548,10 @@ def _run_post_pipeline_silent(
                 _undelivered, _infographic_missing, _changed = [], [], False
                 # «Удержание»: режиссёр решил, что сцене не подходит ни один источник
                 # (нейрогенерации нет) — ей сразу кадр соседа, без повтора стока.
-                from units.source_quota import HOLD_SOURCE as _fb_hold_src
-                _hold = []
+                from units.source_quota import HOLD_SOURCE as _fb_hold_src, ai_allowed as _fb_ai_allowed
+                _may_generate = _fb_ai_allowed()
+                _hold, _fixed_hold, _fixed_stock = [], [], []
+                _quotas = _mp_plan.get('source_mix_quota') or {}
                 for _c in _mp_plan.get('clips', []):
                     _cid = _c.get('id')
                     if _cid is None:
@@ -1551,6 +1560,13 @@ def _run_post_pipeline_silent(
                     if not _clip_has_media(_cid):
                         if _c.get('source') == 'infographic':
                             _infographic_missing.append(_cid)
+                            continue
+                        if _c.get('mix_keep_source') and (_c.get('source') or not _may_generate):
+                            if _c.get('source') == 'stock_pending':
+                                _fixed_stock.append(_cid)
+                            continue
+                        if _c.get('mix_avoid_ai'):
+                            _fixed_hold.append(_cid)
                             continue
                         if _c.get('source') == _fb_hold_src:
                             _hold.append(_cid)
@@ -1566,12 +1582,26 @@ def _run_post_pipeline_silent(
                     print(f"\n  [Infographic fallback] {len(_ims)} static clips without media -> dedicated retry: "
                           f"{_ims[:10]}{'...' if len(_ims) > 10 else ''}")
                     _run_infographic_images_here(_ims)
+                if (_fixed_stock and _stock_retry_safe
+                        and os.environ.get('STOCK_ENABLED', 'false').lower() in ('1', 'true', 'yes')):
+                    from units.stock_runner import run_stock_stage
+
+                    print(f"  [Состав] повтор поиска стока для фиксированных долей: {_fixed_stock[:12]}")
+                    try:
+                        run_stock_stage(Path(project_dir), target_w=_frame_w, target_h=_frame_h,
+                                        fps=getattr(config, 'VIDEO_FPS', 60), relaxed=True,
+                                        deadline_ts=time.time() + getattr(config, 'STOCK_WAIT_TIMEOUT', 1800))
+                    except Exception:
+                        logging.exception("Повтор поиска стока не удался")
+                if _fixed_hold:
+                    from units.source_quota import fill_without_ai
+
+                    fill_without_ai(project_dir, _fixed_hold)
                 # Нейрогенерация запрещена («Состав видео» без неё или картинки
                 # и видео «Пропустить»): сцены без медиа НЕ отдаём нейросетям.
                 # Сначала сток ещё раз — без вижна и без требования субъекта,
                 # потом кадр соседнего клипа. Дыр в ролике нет.
-                from units.source_quota import ai_allowed as _fb_ai_allowed
-                if _hold and _fb_ai_allowed():
+                if _hold and _may_generate:
                     # метка от прогона без нейрогенерации, а теперь она есть
                     for _c in _mp_plan.get('clips', []):
                         if _c.get('id') is not None and int(_c['id']) in _hold:
@@ -1579,7 +1609,7 @@ def _run_post_pipeline_silent(
                     _mp_path.write_text(_fbj.dumps(_mp, ensure_ascii=False, indent=2), encoding='utf-8')
                     _undelivered += _hold
                     _hold = []
-                if (_undelivered or _hold) and not _fb_ai_allowed():
+                if (_undelivered or _hold) and not _may_generate:
                     if _hold:
                         print(f"\n  [Без нейрогенерации] {len(_hold)} сцен(ы) на удержании "
                               f"(режиссёр не нашёл подходящего источника): "
@@ -1587,7 +1617,8 @@ def _run_post_pipeline_silent(
                     if _undelivered:
                         print(f"\n  [Без нейрогенерации] {len(_undelivered)} сцен(ы) без медиа: "
                               f"{sorted(_undelivered)[:10]}{'...' if len(_undelivered) > 10 else ''}")
-                    if _undelivered and os.environ.get('STOCK_ENABLED', 'false').lower() in ('1', 'true', 'yes'):
+                    if (_undelivered and not {'stock_video', 'stock_photo'} & _quotas.keys()
+                            and os.environ.get('STOCK_ENABLED', 'false').lower() in ('1', 'true', 'yes')):
                         try:
                             from units.source_ledger import apply_clip_source_delta as _fb_delta
                             from units.stock_runner import run_stock_stage as _fb_stock
@@ -1687,13 +1718,15 @@ def _run_post_pipeline_silent(
             print(f"  [Pre-concat fallback] пропущен: {_fe}")
             logging.debug(traceback.format_exc())
 
-    # Очередь видео больше не нужна: все поставщики задач отработали. Начатые
-    # задачи доигрывают, новые не принимаются.
-    try:
-        from units.motion_queue import close_all as _close_video_queues
-        _close_video_queues(wait=True)
-    except Exception as _vqe:                              # noqa: BLE001
-        logging.debug("Очередь видео: закрытие не удалось: %s", _vqe)
+        # Очередь видео больше не нужна: все поставщики задач отработали. Начатые
+        # задачи доигрывают, новые не принимаются.
+        try:
+            from units.motion_queue import close_all as _close_video_queues
+            _close_video_queues(wait=True)
+        except Exception as _vqe:                              # noqa: BLE001
+            logging.debug("Очередь видео: закрытие не удалось: %s", _vqe)
+
+        verify_fixed_mix()
 
 
 
@@ -1730,8 +1763,7 @@ def _has_any_veo_key() -> bool:
     from units.vertex_client import vertex_ready
     from units.cheapvibe_client import cheapvibe_ready
     from units.royaltechno_client import royaltechno_ready
-    from units.varag_client import varag_ready
-    return vertex_ready() or cheapvibe_ready() or royaltechno_ready() or varag_ready() or any([
+    return vertex_ready() or cheapvibe_ready() or royaltechno_ready() or any([
         getattr(config, 'VEONONSTOP_API_KEY', '') or '',
         getattr(config, 'VEONONSTOP_API_KEY_2', '') or '',
         getattr(config, 'VEONONSTOP_API_KEY_3', '') or '',
@@ -1776,11 +1808,10 @@ def video_queue_hold_reason(video_keys: list) -> Optional[str]:
     if provider != 'veononstop':
         return None                      # у картинок своя ёмкость
     # Слоты делятся, только когда И картинки, И видео идут ключами VeoNonStop. Свой
-    # клиент у картинок (Vertex / CheapVibeCode / VARAG) или у видео (Vertex / RoyalTechno /
-    # VARAG) — ключа VeoNonStop на двоих нет, ждать нечего. У VARAG на тарифе chain слоты
-    # общие, но занятый слот клиент сам переждёт (SLOTS_BUSY → локальная очередь).
-    if (os.environ.get('BEGO_IMAGE_PROVIDER', '').strip()
-            or os.environ.get('BEGO_VIDEO_PROVIDER', '').strip().lower() in ('vertex', 'royaltechno', 'varag')):
+    # клиент у картинок (Vertex / CheapVibeCode) или у видео (Vertex / RoyalTechno)
+    # использует отдельную очередь.
+    if (os.environ.get('BEGO_IMAGE_PROVIDER', '').strip().lower() in ('vertex', 'cheapvibe')
+            or os.environ.get('BEGO_VIDEO_PROVIDER', '').strip().lower() in ('vertex', 'royaltechno')):
         return None
     img_keys = _resolve_veo_key(
         os.environ.get('BEGO_IMGGEN_KEY_SLOT')

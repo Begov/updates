@@ -113,12 +113,18 @@ def _release_pending(clips, *, why: str = "") -> str:
     Возвращает, куда ушли клипы, — для честного текста в отчёте.
     """
     for clip in clips:
-        if clip.get('source') == 'stock_pending':
+        if clip.get('source') != 'stock_pending' or clip.get('mix_keep_source'):
+            continue
+        if clip.get('mix_avoid_ai'):
+            from units.source_quota import HOLD_SOURCE
+            clip['source'] = HOLD_SOURCE
+        else:
             clip.pop('source', None)
-    where = _fallback_word().upper()
+    where = 'запасной путь или повтор стока для фиксированных долей' if any(
+        c.get('mix_keep_source') or c.get('mix_avoid_ai') for c in clips) else _fallback_word()
     if why:
-        logger.warning("[stock] %s — %d клип(ов) в %s", why, len(clips), where)
-    return where
+        logger.warning("[stock] %s — %d клип(ов): %s", why, len(clips), where)
+    return where.upper()
 
 
 def _fallback_word() -> str:
@@ -373,14 +379,29 @@ class StockProcessor:
         платил за промптер, вижн и скачивание того, что уже лежит на диске
         (аудит 25.08; тот же приём — у ютуба и EPF).
         """
-        result = []
+        result, recovered = [], []
         for clip in (plan.get('clips') or []):
             if clip.get('source') != 'stock_pending':
                 continue
-            if self._clip_asset_ready(clip):
+            if clip.get('stock_mix_media'):
+                cid = int(clip['id'])
+                media = clip['stock_mix_media']
+                if media == 'video':
+                    candidates = [self.project_dir / 'vid_img' / f'{cid:03d}.mp4']
+                else:
+                    candidates = sorted((self.project_dir / 'generated').glob(f'{cid:03d}.*'))
+                    candidates = [path for path in candidates if path.suffix.lower() in PHOTO_EXTS]
+                existing = next((path for path in candidates if path.is_file() and path.stat().st_size > 1000), None)
+                if existing:
+                    clip.update(source=f'stock_{media}', file=existing.relative_to(self.project_dir).as_posix())
+                    recovered.append(clip)
+                    continue
+            elif self._clip_asset_ready(clip):
                 logger.info("  [сток] клип %s уже materialized — пропускаю", clip.get('id'))
                 continue
             result.append(clip)
+        if recovered:
+            self._commit_pending_delta(recovered)
         return result
 
     def _clip_asset_ready(self, clip: Dict[str, Any]) -> bool:
@@ -500,6 +521,9 @@ class StockProcessor:
         queries = stock_prompter.generate_queries(payload, theme=_theme)
         if not queries:
             return {}
+        required_media = {int(c['id']): c['stock_mix_media'] for c in clips if c.get('stock_mix_media')}
+        for sq in queries:
+            sq.media = required_media.get(sq.clip_id, sq.media)
 
         # Локальная библиотека — вторым вызовом, только если она реально включена
         lib_root = (getattr(config, 'STOCK_LIBRARY_DIR', '') or '').strip().strip('"')
@@ -551,7 +575,8 @@ class StockProcessor:
         if sq is None or not (sq.query or '').strip():
             return {'id': cid, 'status': 'no_query'}
         query = sq.query
-        media_type = sq.media
+        required_media = clip.get('stock_mix_media')
+        media_type = required_media or sq.media
         duration = float(clip.get('endTime', 0)) - float(clip.get('startTime', 0))
 
         # Промптер выбрал файл из своей библиотеки → он и идёт в дело, сток не трогаем.
@@ -565,7 +590,7 @@ class StockProcessor:
                 url=str(p), local_path=str(p), title=p.stem,
                 license_name='own material',
             )
-            if self._reserve_url(cand.url):
+            if (not required_media or cand.media_type == required_media) and self._reserve_url(cand.url):
                 res = self._materialize(clip, cand, duration, stop_event=stop_event)
                 if res.get('ok'):
                     self._add_credit(cid, cand)
@@ -632,7 +657,7 @@ class StockProcessor:
         # фото-запроса закрылись — при одинаково коротких и точных запросах.
         # `_search_cascade` уже обошёл все источники, так что здесь речь именно о
         # смене носителя, а не о смене стока.
-        if not ranked and media_type == 'video':
+        if not ranked and media_type == 'video' and not required_media:
             logger.info("    клип %s: видео не нашлось ни в одном стоке по «%s» → пробую фото",
                         cid, query[:60])
             ranked = _collect('photo')
@@ -725,7 +750,7 @@ class StockProcessor:
                 # Раньше смена носителя срабатывала только при ПУСТОЙ выдаче, а
                 # «нашли, но всё отвергли» вело прямиком в нейрогенерацию
                 # (каскад 2.7, ступень 2).
-                if picked is None and reason == 'all_rejected' and media_type == 'video':
+                if picked is None and reason == 'all_rejected' and media_type == 'video' and not required_media:
                     logger.info("    клип %s: вижн забраковал всё видео по «%s» → пробую фото",
                                 cid, query[:60])
                     photo_ranked = _search_cascade(
@@ -1360,7 +1385,9 @@ def run_stock_stage(
         elif status != 'interrupted':
             q = (res.get('query') or '')[:40]
             print(f"   [{position}/{len(pending)}] клип {cid}: {reasons[cid]}"
-                  + (f" (запрос: '{q}')" if q else "") + f" → {_fallback_word()}")
+                  + (f" (запрос: '{q}')" if q else "")
+                  + (" → ждёт сток" if clip.get('mix_keep_source') else
+                     " → удержание кадра" if clip.get('mix_avoid_ai') else f" → {_fallback_word()}"))
 
     if max_parallel == 1:
         for i, clip in enumerate(pending):
